@@ -60,7 +60,7 @@ And in each seat:
 | `name` | The bot and the seat number, like `Tuned 1`. |
 | `chips` | The player's stack, not counting their `bet`. |
 | `bet` | The chips in front of them this betting round. |
-| `cards` | Their two cards, which watching shows for every player. Empty once they fold or while they're busted. |
+| `cards` | Their two cards, which watching shows for every player. Empty once they fold or while they're busted. When [playing](#playing-against-bots-wsplay), `null` for anyone else's cards while they're face down. |
 | `folded` | Whether they've folded this hand. |
 | `place` | Where they finished, once they've busted, and `null` until then. |
 
@@ -96,9 +96,62 @@ Some things about `pot` the web app can't tell from these messages:
 - **A bet nobody could call comes back as a `pot` with one winner.** The engine doesn't say which pots are like that.
 - **A pot that doesn't split evenly gives its odd chips to the first player in `winners`.**
 
+## Playing against bots: `/ws/play`
+
+You sit at a table with bots, in the first seat, called `You`, and the server asks for your move whenever it's your turn.
+
+1. The browser opens the socket and sends `start`.
+2. The server sends the same messages as watching, from `match_start` to `match_over`, and a `your_turn` whenever it needs your move. It waits for an `act` before going on.
+3. The game ends when you run out of chips or have all of them. The server sends `match_over` and closes the socket with code 1000. If the browser closes it first, the game stops there.
+
+### `start`
+
+```json
+{"type": "start", "opponents": ["tuned", "calling", "random"], "chips": 100, "small_blind": 1, "big_blind": 2, "seed": 7}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `opponents` | `["tuned", "calling", "random"]` | The bot in each seat after yours, 1 to 7 of them, by their names in the engine's `simulate.AGENTS`. They're named after the bot and their seat, so the defaults are `Tuned 2`, `Calling 3` and `Random 4`. |
+| `chips`, `small_blind`, `big_blind`, `seed` | 100, 1, 2, picked by the server | The same as for watching. The same `seed` and the same moves get exactly the same messages. |
+
+Only `type` is required, and anything else gets an `error`, the same as for watching.
+
+### What you can see
+
+The `table` in every message is the table as you see it. Your `cards` are face up, and everyone else's are `null` from `hand_start` on: face down. They turn over in the `showdown`'s `table`, which also lists them in `hands`, and stay face up until the next `hand_start`. A player who folds has no cards, and nobody shows their cards when everyone else folds, so no other player's cards are ever sent before a showdown.
+
+### `your_turn`
+
+It's your move. Its `table` is the same as the message before it.
+
+```json
+{"type": "your_turn", "legal": {"can_check": false, "to_call": 4}, "table": {...}}
+```
+
+| Field | Meaning |
+|---|---|
+| `legal` | What you can do. You can always fold. `can_check` says whether you can check, which you can when there's no bet to call. `to_call` is what it costs to call, and 0 when there's nothing to call. It's never more than your `chips`, and calling it all puts you all-in. |
+
+### `act`
+
+Your move, sent after a `your_turn`:
+
+```json
+{"type": "act", "action": "call"}
+```
+
+`action` is `fold`, `check` or `call`. The amount follows from the table, so the move has none. The `action` message that comes back reports it with your total bet, the same as any player's.
+
+A move that isn't open to you gets an `error`, and the server goes on waiting for one that is. That covers a check when there's a bet to call, a call when there's nothing to call, any move before your turn or after the one you've already made, and anything that isn't an `act`:
+
+```json
+{"type": "error", "message": "you can't check when it's 4 to call"}
+```
+
 ## Samples
 
-`fixtures/` has real matches recorded from the server, for the server and web tests to check against, and the web app's `/dev/fixtures` page draws them. Each file is a JSON array of the messages from `match_start` to `match_over`, with one message per line. `server/fixtures.py` lists what each one shows.
+`fixtures/` has real matches recorded from the server, for the server and web tests to check against, and the web app's `/dev/fixtures` page draws them. Each file is a JSON array of the messages from `match_start` to `match_over`, with one message per line. `server/fixtures.py` lists what each one shows. `playing.json` is a game played from your seat, by a script that makes your moves, so it has `your_turn`s and face-down cards.
 
 A server test fails when the samples no longer match what the server sends. After changing a message on purpose, re-record them from `ui/`:
 

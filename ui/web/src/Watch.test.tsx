@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { bubblesAt, pauseAfter, sweptBets } from './events.ts'
+import { FakeSocket, sockets, useFakeSockets } from './fakeSocket.ts'
 import type { TableMessage } from './protocol.ts'
 import Table from './Table.tsx'
 import Watch from './Watch.tsx'
@@ -16,61 +17,13 @@ const SPLIT_POT = SAMPLES['../../fixtures/split-pot.json']
 const FIRST_HAND = HEADS_UP[1]
 const MATCH_OVER = HEADS_UP[HEADS_UP.length - 1]
 
-// Stands in for the browser's WebSocket, so that a test decides what the server does and when.
-class FakeSocket {
-  static CONNECTING = 0
-  static OPEN = 1
-  static CLOSED = 3
-
-  readyState = FakeSocket.CONNECTING
-  sent: string[] = []
-  onopen: (() => void) | null = null
-  onmessage: ((event: { data: string }) => void) | null = null
-  onclose: (() => void) | null = null
-  url: string
-
-  constructor(url: string) {
-    this.url = url
-    sockets.push(this)
-  }
-
-  send(text: string) {
-    this.sent.push(text)
-  }
-
-  close() {
-    this.readyState = FakeSocket.CLOSED
-  }
-
-  connect() {
-    this.readyState = FakeSocket.OPEN
-    this.onopen?.()
-  }
-
-  receive(message: object) {
-    act(() => this.onmessage?.({ data: JSON.stringify(message) }))
-  }
-
-  drop() {
-    this.readyState = FakeSocket.CLOSED
-    act(() => this.onclose?.())
-  }
-}
-
-let sockets: FakeSocket[]
-
-beforeEach(() => {
-  sockets = []
-  vi.stubGlobal('WebSocket', FakeSocket)
-  vi.useFakeTimers()
-})
+beforeEach(useFakeSockets)
 
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
-
 
 // Opens the page and connects it to the server.
 function watching() {
@@ -149,8 +102,13 @@ test('the whole match takes as long as its pauses add up to', () => {
   expect(status()).toBe('Match over after 2 hands')
 })
 
-test('redraws the table with every message in every sample', { timeout: 60_000 }, () => {
-  for (const messages of Object.values(SAMPLES)) {
+test('redraws the table with every message in every match', { timeout: 60_000 }, () => {
+  // Only matches between bots: a game you played waits for your moves, so never comes here.
+  const matches = Object.values(SAMPLES).filter(
+    (messages) => !messages.some((message) => message.type === 'your_turn'),
+  )
+  expect(matches.length).toBe(Object.keys(SAMPLES).length - 1)
+  for (const messages of matches) {
     const { unmount } = watching()
     receiveAll(messages)
     messages.forEach((message, index) => {
@@ -167,7 +125,7 @@ test('redraws the table with every message in every sample', { timeout: 60_000 }
       wait(pauseAfter(message))
     })
     unmount()
-    sockets = []
+    sockets.length = 0
   }
 })
 

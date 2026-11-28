@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.request import urlopen
 from websockets.sync.client import connect
-from server.fixtures import record
+from server.fixtures import record, record_play, scripted_move
 
 UI = Path(__file__).resolve().parents[1]
 REPO = UI.parent
@@ -97,6 +97,23 @@ def test_a_match_streams_through_the_real_server():
         with connect(server.replace("http", "ws") + "/ws/watch", proxy=None) as browser:
             browser.send(json.dumps({"type": "start", **settings}))
             assert list(browser) == record(settings)
+
+
+def test_a_game_plays_through_the_real_server():
+    settings = {"opponents": ["tuned", "random", "calling"], "chips": 30, "seed": 7}
+    with running(UI / "play.py") as server:
+        answer(f"{server}/api/deal")
+        with connect(server.replace("http", "ws") + "/ws/play", proxy=None) as browser:
+            browser.send(json.dumps({"type": "start", **settings}))
+            received = []
+            for text in browser:
+                received.append(text)
+                message = json.loads(text)
+                if message["type"] == "your_turn":
+                    move = scripted_move(message["legal"], message["table"]["hand"])
+                    browser.send(json.dumps({"type": "act", "action": move}))
+    assert received == record_play(settings)
+    assert json.loads(received[-1])["type"] == "match_over"
 
 
 def test_quitting_doesnt_wait_for_a_browser_that_stopped_reading(capfd):

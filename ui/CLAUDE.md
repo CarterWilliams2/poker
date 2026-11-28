@@ -9,13 +9,14 @@ The browser UI for the poker engine. This folder and `.github/workflows/ui.yml` 
 - `server/` is the server, a FastAPI app.
   - `engine.py` is the only module that imports engine code. The rest of the UI gets engine classes from it.
   - `app.py` holds the endpoints, and serves the built web app at `/`.
-  - `watch.py` plays a match between bots and reports it as messages. `/ws/watch` runs that on its own thread and sends what it reports.
-  - `fixtures.py` records the sample matches in `fixtures/`.
+  - `watch.py` plays a match between bots and reports it as messages. `/ws/watch` runs that on its own thread and sends what it reports. Its `MatchReporter` also reports a game from one player's seat, with everyone else's cards face down.
+  - `human.py` seats you with bots: `HumanAgent` plays your seat by waiting for the browser's moves, and `PlayGame` reports the game as you see it. `/ws/play` runs that on its own thread, and hands it each move from the browser.
+  - `fixtures.py` records the sample matches in `fixtures/`, and a game played by a script from your seat.
 - `checks/` has checks CI runs on the repo itself. `team_boundary.py` fails a pull request that changes both UI and engine files.
-- `tests/` has the tests for `server/` and `checks/`. `test_engine_contract.py` pins the parts of the engine the UI uses. `test_play.py` runs `play.py` for real, reloading and WebSockets included.
+- `tests/` has the tests for `server/` and `checks/`. `test_engine_contract.py` pins the parts of the engine the UI uses. `test_play.py` runs `play.py` for real, reloading and WebSockets included. `test_human.py` tests playing, and imports `serving` and other helpers from `test_watch.py`.
 - `fixtures/` has real matches recorded from the server, one message per line, for the server and web tests to check against. The review page at `/dev/fixtures` draws them all.
 - `web/` is the web app, React and TypeScript built with Vite. `npm run build` puts it in `web/dist`, which the server serves. Until it's built, its pages show how to build it.
-  - `src/` has the components, with their tests next to them (`*.test.ts` and `*.test.tsx`, run by Vitest). `Pages.tsx` picks the page for the address, `Watch.tsx` is the page that shows a live match, `Table.tsx` draws the poker table and `Fixtures.tsx` is the review page. `Playback.tsx` plays messages back at a readable pace with pause, step and speed controls, and `events.ts` works out what to show for each message: the action bubbles, the bets sliding into the pot and how long it stays on screen. `HandLog.tsx` is the panel beside the table that logs the hand so far, from `handLog` in `log.ts`. `api.ts` talks to the server, and `protocol.ts` has the types for the messages in `PROTOCOL.md`.
+  - `src/` has the components, with their tests next to them (`*.test.ts` and `*.test.tsx`, run by Vitest). `Pages.tsx` picks the page for the address, `Watch.tsx` is the page that shows a live match, `Play.tsx` is the page where you play, both following the server through `useMatch.tsx`, `Table.tsx` draws the poker table and `Fixtures.tsx` is the review page. `Playback.tsx` plays messages back at a readable pace with pause, step and speed controls, and `events.ts` works out what to show for each message: the action bubbles, the bets sliding into the pot and how long it stays on screen. `HandLog.tsx` is the panel beside the table that logs the hand so far, from `handLog` in `log.ts`. `api.ts` talks to the server, and `protocol.ts` has the types for the messages in `PROTOCOL.md`. Tests stand in for the server's sockets with `fakeSocket.ts`.
   - `vite.config.ts` sets up `npm run dev`, which serves the web app with hot reload and passes `/api` and `/ws` to the Python server. `vite.config.test.ts` checks that against real servers.
 
 ## Rules
@@ -28,7 +29,7 @@ The browser UI for the poker engine. This folder and `.github/workflows/ui.yml` 
 - **Add API routes before the web app in `create_app`.** It's mounted at `/`, so it hides any route added after it.
 - **Cards are strings,** rank then suit: `"10H"`, `"AS"`. `server/cards.py` writes them and `web/src/cards.ts` reads them.
 - **`PROTOCOL.md` is the contract for WebSocket messages.** When you change a message, update it and re-record the samples with `python -m server.fixtures`. A test fails until the samples match what the server sends.
-- **Test WebSocket routes on real uvicorn, not with `TestClient`,** which skips uvicorn, can't show a browser leaving, and waits forever if the server goes quiet. `serving` in `tests/test_watch.py` does that.
+- **Test WebSocket routes on real uvicorn, not with `TestClient`,** which skips uvicorn, can't show a browser leaving, and waits forever if the server goes quiet. `serving` in `tests/test_watch.py` does that, for any socket's path.
 - **Keep every address the web app calls under `/api` or `/ws`.** `npm run dev` only passes those to the Python server, so anything else would work in the built app but fail while developing.
 - **A new page goes in `web/src/Pages.tsx` and in `PAGES` in `server/app.py`.** The dev server answers any address, so a page missing from `PAGES` would work in `npm run dev` and get a 404 from `python ui/play.py`.
 - **Size everything on the poker table in `em`.** An em there is a share of the table's width, so a table that fits together at one size does at all of them.
@@ -44,6 +45,7 @@ From the repo root, after setting up as in `README.md`:
 - Rebuild the web app after changing it: `npm --prefix ui/web run build`, then reload the page
 - See edits as you save them, with each command in its own terminal: `.venv/bin/python ui/play.py --reload` and `npm --prefix ui/web run dev`, then open the address the second one prints
 - Watch a match in the terminal: `.venv/bin/python -m websockets ws://127.0.0.1:8000/ws/watch`, then type `{"type": "start", "seed": 7}`
+- Play in the terminal: the same with `/ws/play`, then answer each `your_turn` with a move like `{"type": "act", "action": "call"}`
 - Re-record the samples after changing a message: `cd ui && ../.venv/bin/python -m server.fixtures`
 - Run the server tests: `cd ui && ../.venv/bin/pytest`
 - Check the web app: `cd ui/web && npm run typecheck && npm test`

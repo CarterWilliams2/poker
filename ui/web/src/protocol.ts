@@ -1,10 +1,14 @@
 // The server's messages, as ui/PROTOCOL.md describes them.
 
+// The person playing, in the first seat at /ws/play.
+export const YOU = 'You'
+
 export type SeatState = {
   name: string
   chips: number
   bet: number
-  cards: string[]
+  // Null while they're face down, which only happens when you're playing.
+  cards: string[] | null
   folded: boolean
   place: number | null
 }
@@ -31,14 +35,26 @@ export type ActionMessage = {
 // A player's cards at the showdown, and the name of the best hand they make, like "Two Pair".
 export type ShownHand = { name: string; cards: string[]; hand: string }
 
+// Where a player finished, from first to last.
+export type Standing = { name: string; chips: number; place: number }
+
+// What you can do on your turn. You can always fold.
+export type Legal = { can_check: boolean; to_call: number }
+
+export type YourTurnMessage = { type: 'your_turn'; legal: Legal; table: TableState }
+
 // Some types of message have more fields of their own, which the web app doesn't use yet.
 export type TableMessage =
+  | YourTurnMessage
   | ActionMessage
   | { type: 'street'; street: string; cards: string[]; table: TableState }
   | { type: 'showdown'; hands: ShownHand[]; table: TableState }
   | { type: 'pot'; amount: number; winners: string[]; table: TableState }
   | { type: 'busted'; name: string; place: number; table: TableState }
-  | { type: 'match_over'; hands_played: number; table: TableState }
+  | { type: 'match_over'; hands_played: number; standings: Standing[]; table: TableState }
   | { type: 'match_start' | 'hand_start'; table: TableState }
 
 export type Message = TableMessage | { type: 'error'; message: string }
+
+// The moves you can make at /ws/play.
+export type Move = 'fold' | 'check' | 'call'

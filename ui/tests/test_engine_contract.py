@@ -9,11 +9,12 @@ the test.
 Every name server/engine.py exports is pinned by at least one test here, marked with @pins. When
 you export a new name, add tests for the parts of it the UI uses.
 """
+import dataclasses
 import random
 import pytest
 from server import engine
-from server.engine import (AGENTS, Card, Deck, MAX_PLAYERS, MIN_PLAYERS, Match, evaluate,
-                           hand_name)
+from server.engine import (AGENTS, Action, Card, Deck, MAX_PLAYERS, MIN_PLAYERS, Match, TableView,
+                           evaluate, hand_name)
 
 RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"]
 SUITS = ["H", "D", "C", "S"]
@@ -154,15 +155,20 @@ def test_match_plays_the_same_way_for_the_same_seeds():
 
 
 @pins("Match")
-def test_match_run_reports_each_hand_and_stops_at_max_hands():
-    # server/watch.py finishes each hand in on_hand, which gets the pots the hand paid out.
-    match = watched_match("calling", "calling")
-    hands = []
-    standings = match.run(5, on_hand=lambda number, pots: hands.append((number, pots)))
-    assert [number for number, _ in hands] == [1, 2, 3, 4, 5]
-    assert match.hands_played == 5
-    assert all(amount > 0 and winners for _, pots in hands for amount, winners in pots)
-    assert {player.name for player in standings} == {"Calling 1", "Calling 2"}
+def test_match_plays_a_hand_at_a_time_and_ranks_the_players_at_any_point():
+    # server/watch.py plays hand by hand until is_over, or until max_hands or the person playing
+    # runs out, finishes each hand with the pots play_hand returns, then reports the standings.
+    match = watched_match("calling", "calling", "random", chips=50, seed=3)
+    while not match.is_over():
+        pots = match.play_hand()
+        assert pots and all(amount > 0 and winners for amount, winners in pots)
+        standings = match.standings()
+        assert set(standings) == set(match.players)
+        still_in = [player for player in standings if player.chips > 0]
+        assert standings == still_in + match.eliminated[::-1]
+        assert [p.chips for p in still_in] == sorted([p.chips for p in still_in], reverse=True)
+    assert match.hands_played > 5
+    assert [player.chips > 0 for player in match.players].count(True) == 1
 
 
 @pins("Match")
@@ -313,3 +319,86 @@ def test_match_lists_busted_players_in_order_and_ranks_the_standings():
     still_in = [player for player in match.players if player.chips > 0]
     assert standings == still_in + match.eliminated[::-1]
     assert standings[0].chips == 80
+
+
+@pins("Action")
+def test_action_has_the_moves_the_protocol_names():
+    # server/human.py turns the action in an act message into an Action by its value.
+    assert [action.value for action in Action] == ["fold", "check", "call", "raise"]
+    assert Action("call") is Action.CALL
+
+
+def cards_in(value):
+    """Every Card anywhere in a view, however deep."""
+    if isinstance(value, Card):
+        return [value]
+    if dataclasses.is_dataclass(value):
+        return [card for field in dataclasses.fields(value)
+                for card in cards_in(getattr(value, field.name))]
+    if isinstance(value, (list, tuple)):
+        return [card for item in value for card in cards_in(item)]
+    return []
+
+
+def human_match(decide, *bots, chips=50, seed=1):
+    """A match with a seat called You first, played by decide, as server/human.py seats it."""
+    rng = random.Random(seed)
+    seats = [("You", decide)] + [(f"{bot.capitalize()} {number}",
+                                  AGENTS[bot](random.Random(rng.random())))
+                                 for number, bot in enumerate(bots, start=2)]
+    return Match(seats, chips, 1, 2, rng=random.Random(rng.random()))
+
+
+@pins("TableView")
+def test_tableview_for_player_shows_only_their_own_cards_and_the_board():
+    # server/watch.py deals the person playing their cards from their own view, and every other
+    # seat in it gets face-down cards.
+    views = []
+    match = None
+
+    def decide(view):
+        views.append((view, TableView.for_player(match.players[0], match.game), match.game.seated))
+        return (Action.CHECK, 0) if view.legal.can_check else (Action.CALL, 0)
+    for seed in range(5):
+        match = human_match(decide, "calling", "random", "calling", seed=seed)
+        while not match.is_over() and match.players[0] not in match.eliminated:
+            match.play_hand()
+    assert len(views) > 50
+    assert any(len(view.community_cards) == 5 for view, _, _ in views)
+    for view, again, seated in views:
+        assert view == again
+        assert view.name == "You"
+        assert len(view.hand) == 2
+        assert cards_in(view) == [*view.hand, *view.community_cards]
+        assert [seat.name for seat in view.seats] == [player.name for player in seated]
+
+
+@pins("TableView")
+def test_tableview_legal_says_which_of_fold_check_and_call_the_game_takes():
+    # server/human.py lets the person fold any time, check only when can_check, and call only when
+    # can_call, so the match never gets a move it refuses. Calling costs to_call, at most their
+    # stack.
+    seen = set()
+
+    def decide(view):
+        legal = view.legal
+        assert legal.can_check == (legal.to_call == 0) != legal.can_call
+        assert 0 <= legal.to_call <= view.chips
+        seen.add((legal.can_check, legal.to_call == view.chips))
+        allowed = [Action.FOLD] + ([Action.CHECK] if legal.can_check else [Action.CALL])
+        return rng.choice(allowed), 0
+    for seed in range(30):
+        rng = random.Random(seed)
+        match = human_match(decide, "random", "aggressive", "calling", chips=30, seed=seed)
+        while not match.is_over() and match.players[0] not in match.eliminated:
+            match.play_hand()
+    assert seen == {(True, False), (False, False), (False, True)}
+
+
+@pins("TableView")
+def test_a_check_that_tableview_legal_rules_out_stops_the_match():
+    # So server/human.py has to check every move itself before passing it on.
+    match = human_match(lambda view: (Action.CHECK, 0), "aggressive")
+    with pytest.raises(Exception, match="You tried to check"):
+        while True:
+            match.play_hand()

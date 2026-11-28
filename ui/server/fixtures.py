@@ -3,7 +3,9 @@ after changing a message, and update ui/PROTOCOL.md to match. From ui/:
 
     python -m server.fixtures
 """
+import json
 from pathlib import Path
+from server.human import PlayGame, PlaySettings
 from server.watch import WatchSettings, play_match
 
 FOLDER = Path(__file__).resolve().parents[1] / "fixtures"
@@ -31,16 +33,46 @@ SAMPLES = {
                     "chips": 20, "seed": 295, "max_hands": 1},
 }
 
+# Games played from your seat, by a script that calls every bet, except on every third hand,
+# when it folds to one. They play the same way for the same seed.
+PLAY_SAMPLES = {
+    # Your turns with and without a bet to call, and you folding, checking and calling. A showdown
+    # turns over the bots' cards, a hand won without one keeps them face down, and you go out.
+    "playing": {"opponents": ["random", "calling"], "chips": 10, "seed": 53},
+}
+
+def scripted_move(legal: dict, hand: int):
+    """The move the script makes on a your_turn message's legal moves, in that hand."""
+    if legal["can_check"]:
+        return "check"
+    return "fold" if hand % 3 == 0 else "call"
+
 def record(settings: dict):
     """A match's messages, exactly as the server sends them."""
     messages = []
     play_match(WatchSettings(type="start", **settings), messages.append)
     return messages
 
+def record_play(settings: dict):
+    """A game's messages, exactly as the server sends them, with the script making your moves."""
+    messages = []
+
+    def send(text: str):
+        messages.append(text)
+        message = json.loads(text)
+        if message["type"] == "your_turn":
+            move = scripted_move(message["legal"], message["table"]["hand"])
+            game.human.receive(json.dumps({"type": "act", "action": move}))
+    game = PlayGame(PlaySettings(type="start", **settings), send)
+    game.play()
+    return messages
+
 def write(folder: Path = FOLDER):
     """Writes each sample as a JSON array with one message per line, for readable diffs."""
-    for name, settings in SAMPLES.items():
-        (folder / f"{name}.json").write_text("[\n" + ",\n".join(record(settings)) + "\n]\n")
+    samples = {**{name: record(settings) for name, settings in SAMPLES.items()},
+               **{name: record_play(settings) for name, settings in PLAY_SAMPLES.items()}}
+    for name, messages in samples.items():
+        (folder / f"{name}.json").write_text("[\n" + ",\n".join(messages) + "\n]\n")
 
 if __name__ == "__main__":
     write()

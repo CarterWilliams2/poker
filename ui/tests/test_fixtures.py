@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import pytest
 from server.engine import MAX_PLAYERS, MIN_PLAYERS
-from server.fixtures import FOLDER, SAMPLES, write
+from server.fixtures import FOLDER, PLAY_SAMPLES, SAMPLES, write
 
 PROTOCOL = Path(__file__).resolve().parents[1] / "PROTOCOL.md"
 
@@ -13,7 +13,9 @@ def sample(name):
 
 def test_the_samples_are_what_the_server_sends(tmp_path):
     write(tmp_path)
-    for name in SAMPLES:
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        path.name for path in FOLDER.glob("*.json"))
+    for name in [*SAMPLES, *PLAY_SAMPLES]:
         assert (tmp_path / f"{name}.json").read_text() == (FOLDER / f"{name}.json").read_text(), (
             f"ui/fixtures/{name}.json doesn't match what the server sends. If you changed a "
             "message on purpose, update ui/PROTOCOL.md, then run python -m server.fixtures from "
@@ -74,10 +76,38 @@ def test_every_sample_gets_to_a_showdown_on_the_river(name):
                for message in sample(name))
 
 
-@pytest.mark.parametrize("name", SAMPLES)
+@pytest.mark.parametrize("name", [*SAMPLES, *PLAY_SAMPLES])
 def test_the_protocol_describes_every_message_in_the_samples(name):
     protocol = PROTOCOL.read_text()
     for message in sample(name):
         assert f"`{message['type']}`" in protocol
-        for field in (*message, *message["table"], *message["table"]["seats"][0]):
+        for field in (*message, *message["table"], *message["table"]["seats"][0],
+                      *message.get("legal", {})):
             assert f"`{field}`" in protocol, field
+
+
+def test_the_playing_sample_has_every_kind_of_turn_and_move():
+    messages = sample("playing")
+    turns = [message["legal"] for message in messages if message["type"] == "your_turn"]
+    assert {legal["can_check"] for legal in turns} == {True, False}
+    yours = [message for message in messages if message["type"] == "action"
+             and message["name"] == "You"]
+    assert {message["action"] for message in yours} == {"fold", "check", "call"}
+    # Calling all you have left.
+    assert any(message["table"]["seats"][0]["chips"] == 0 for message in yours)
+    assert messages[-2] == {**messages[-2], "type": "busted", "name": "You"}
+
+
+def test_the_playing_sample_keeps_cards_face_down_unless_there_is_a_showdown():
+    hands = []
+    for message in sample("playing"):
+        if message["type"] == "hand_start":
+            hands.append([])
+        if hands:
+            hands[-1].append(message)
+    kinds = set()
+    for hand in hands:
+        showdown = any(message["type"] == "showdown" for message in hand)
+        face_down = any(seat["cards"] is None for seat in hand[-1]["table"]["seats"])
+        kinds.add((showdown, face_down))
+    assert {(True, False), (False, True)} <= kinds

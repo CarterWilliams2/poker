@@ -15,3 +15,8 @@ export default function Card({ card }: { card: string }) {
     </div>
   )
 }
+
+// A card lying face down, for another player's cards when you're playing.
+export function CardBack() {
+  return <div className="card back" role="img" aria-label="Face-down card" />
+}

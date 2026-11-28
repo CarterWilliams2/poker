@@ -1,5 +1,5 @@
 import { describeAction } from './events.ts'
-import type { TableMessage } from './protocol.ts'
+import { YOU, type TableMessage } from './protocol.ts'
 
 // One thing that happened, like "Tuned 1 raises to 40", and the pot straight afterwards, counting
 // the bets still in front of the players. A player showing down has their `cards` and the `hand`
@@ -35,7 +35,7 @@ export function handLog(messages: TableMessage[], index: number): HandLog | null
     const line = (name: string, text: string, details: Partial<LogLine> = {}) =>
       streets[streets.length - 1].lines.push({
         name,
-        text,
+        text: name === YOU ? saidOfYou(text) : text,
         cards: [],
         hand: null,
         pot: table.pot,
@@ -80,6 +80,12 @@ export function handLog(messages: TableMessage[], index: number): HandLog | null
   return { hand: messages[index].table.hand, streets }
 }
 
+// What a line says of you rather than another player: "You call 4", not "You calls 4".
+function saidOfYou(text: string) {
+  const [verb, ...rest] = text.split(' ')
+  return [verb === 'is' ? 'are' : verb.replace(/s$/, ''), ...rest].join(' ')
+}
+
 // "Tuned 1", "Tuned 1 and Random 2", or "Tuned 1, Random 2 and Tight 3".
 function listOf(names: string[]) {
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]
@@ -88,6 +94,6 @@ function listOf(names: string[]) {
 const SUFFIXES: Record<number, string> = { 1: 'st', 2: 'nd', 3: 'rd' }
 
 // 2nd, 3rd, 4th and so on, for places at a table of up to 8.
-function ordinal(place: number) {
+export function ordinal(place: number) {
   return `${place}${SUFFIXES[place] ?? 'th'}`
 }
