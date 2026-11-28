@@ -1,4 +1,5 @@
 from collections import Counter
+from itertools import combinations
 from enum import IntEnum
 from card import Card
 
@@ -103,6 +104,23 @@ def evaluate(cards: list[Card]) -> tuple:
     if top_count == 2:
         return (HandRank.PAIR, top, *sorted(groups[1:], reverse=True)[:3])
     return (HandRank.HIGH_CARD, *sorted(groups, reverse=True)[:5])
+
+def best_five(cards: list[Card]) -> list[Card]:
+    """Returns the five cards that make the best hand among five to seven cards, so that
+    score_five(best_five(cards)) == evaluate(cards). They are the caller's own Card objects, in
+    the order the caller gave them.
+
+    When several sets of five score the same, it picks the one holding the earliest-listed card
+    where they differ, the first of them in itertools.combinations order. So with quads and two
+    kings beside them, the first king listed is the kicker, and passing a player's hole cards
+    before the board shows their own cards whenever they play as well as a board card would.
+
+    It scores every five-card combination, so it's too slow for simulations: use evaluate for
+    that. It's meant for showing a hand once it's decided.
+    """
+    if len(cards) < 5:
+        raise ValueError(f"best_five needs at least five cards, got {len(cards)}")
+    return list(max(combinations(cards, 5), key=score_five))
 
 def hand_name(score: tuple):
     return HandRank(score[0]).name.replace("_", " ").title()
