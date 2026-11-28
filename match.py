@@ -48,8 +48,9 @@ class Match:
         return self.game.is_over()
 
     def play_hand(self):
-        """Plays one hand and returns the pots as (amount, winners) pairs. Afterwards, every
-        agent dealt in that has a hand_over method is told how the hand went."""
+        """Plays one hand and returns the pots as (amount, winners) pairs. game.payouts has the
+        same pots with more detail, such as who could win each one. Afterwards, every agent
+        dealt in that has a hand_over method is told how the hand went."""
         chips_before = {player: player.chips for player in self.players}
         results = self.game.play_hand()
         self.hands_played += 1

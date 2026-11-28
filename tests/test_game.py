@@ -1,4 +1,4 @@
-from game import Action, Game, Street
+from game import Action, Game, Payout, Street
 from player import Player
 from conftest import stack_deck
 
@@ -224,3 +224,83 @@ def test_shuffle_deck_shuffles_the_game_deck(scripted):
     game, _, _ = make_game([100, 100], [], scripted, "AS KS")
     game.shuffle_deck()
     assert game._deck.get_a_card().to_string() == "A of S"
+
+
+def test_payouts_tell_a_won_side_pot_from_an_all_in_nobody_could_call(scripted):
+    # The same hand as test_side_pots. C wins the main pot and B the side pot, while A's last 50
+    # was more than anyone else had, so it's just A's own bet coming back.
+    deck = "2C KS AS 3D KH AH 4D 9C 9D 9H 5D JS 6D QD"
+    actions = [raise_to(100), CALL, CALL]
+    game, (a, b, c), _ = make_game([100, 50, 20], actions, scripted, deck)
+    results = game.play_hand()
+    assert game.payouts == [Payout(60, (b, c, a), (c,), 0),
+                            Payout(60, (b, a), (b,), 0),
+                            Payout(50, (a,), (a,), 50)]
+    assert [p.is_uncalled_bet for p in game.payouts] == [False, False, True]
+    # The detail goes alongside the pairs play_hand returns, pot for pot.
+    assert [(p.amount, list(p.winners)) for p in game.payouts] == results
+
+
+def test_payout_counts_a_bet_folded_to_as_uncalled_even_mixed_with_chips_won(scripted):
+    # A raises to 30, B calls and C calls all-in for 20. On the flop A bets 50 and B folds. The
+    # last pot holds 10 each from A and B preflop plus A's 50, which nobody called.
+    deck = "AS KS 2C AH KH 7D 3D AD 9C 4S 5D JH 6D 8C"
+    actions = [raise_to(30), CALL, CALL, CHECK, raise_to(50), FOLD]
+    game, (a, b, c), get_action = make_game([200, 200, 20], actions, scripted, deck)
+    assert game.play_hand() == [(60, [a]), (70, [a])]
+    assert game.payouts == [Payout(60, (c, a), (a,), 0), Payout(70, (a,), (a,), 50)]
+    assert not game.payouts[1].is_uncalled_bet
+    assert get_action.remaining == []
+
+
+def test_payout_of_a_split_pot_lists_both_winners_and_nothing_uncalled(scripted):
+    # The same hand as test_split_pot_gives_odd_chip_to_first_winner_left_of_button.
+    deck = "2C 3C 4C 2D 3D 4D 5H AS KS QS 6H JS 7H 10S"
+    actions = [CALL, FOLD, CHECK] + [CHECK] * 6
+    game, (a, b, c), _ = make_game([100, 100, 100], actions, scripted, deck)
+    game.play_hand()
+    assert game.payouts == [Payout(25, (c, a), (c, a), 0)]
+    assert not game.payouts[0].is_uncalled_bet
+
+
+def test_payout_when_everyone_folds_to_the_big_blind(scripted):
+    # C's big blind is 5 more than anyone else put in, so 5 of the 15 is C's own coming back.
+    game, (a, b, c), _ = make_game([100, 100, 100], [FOLD, FOLD], scripted)
+    game.play_hand()
+    assert game.payouts == [Payout(15, (c,), (c,), 5)]
+    assert not game.payouts[0].is_uncalled_bet
+
+
+def test_payout_when_everyone_folds_to_a_raise(scripted):
+    # A raises to 30 and the blinds fold: 20 of A's raise was never called.
+    game, (a, b, c), _ = make_game([100, 100, 100], [raise_to(30), FOLD, FOLD], scripted)
+    assert game.play_hand() == [(45, [a])]
+    assert game.payouts == [Payout(45, (a,), (a,), 20)]
+
+
+def test_payouts_are_empty_until_a_hand_ends_and_last_until_the_next_starts(scripted):
+    game, (a, b, c), _ = make_game([100, 100, 100], [FOLD, FOLD], scripted)
+    assert game.payouts == []
+    game.play_hand()
+    assert game.payouts == [Payout(15, (c,), (c,), 5)]
+    game.start_hand()
+    assert game.payouts == []
+
+
+def test_payouts_are_a_copy(scripted):
+    game, _, _ = make_game([100, 100, 100], [FOLD, FOLD], scripted)
+    game.play_hand()
+    game.payouts.clear()
+    assert len(game.payouts) == 1
+
+
+def test_uncalled_bet_is_never_negative(scripted):
+    # As in test_build_pots_gives_folded_overbets_to_the_last_pot, C folded with more in than
+    # either player left, so nobody still in has a bet that went unmatched.
+    game, (a, b, c), _ = make_game([100, 100, 100], [], scripted)
+    a.raise_to(10)
+    b.raise_to(10)
+    c.raise_to(40)
+    c.fold()
+    game._seated = [a, b, c]
+    assert game._uncalled_bet([a, b]) == 0
