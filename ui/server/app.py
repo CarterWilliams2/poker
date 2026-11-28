@@ -1,9 +1,11 @@
 import asyncio
 import random
+from contextlib import suppress
 from pathlib import Path
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.websockets import WebSocketDisconnected
 from server.cards import card_text
 from server.engine import Card, Deck, evaluate, hand_name
 from server.human import HumanAgent, PlayerLeft, PlayGame, PlaySettings
@@ -40,11 +42,29 @@ def showdown(hands: list[list[Card]], board: list[Card]):
              "wins": score == best}
             for hand, score in zip(hands, scores)]
 
+# What a browser hears when it sends a binary frame, since every message is JSON text.
+NOT_TEXT = "send messages as JSON text, not binary"
+
+# What a socket raises once the browser has gone. WebSocketDisconnect comes from the first receive
+# or send to notice, and WebSocketDisconnected from any after that.
+GONE = (WebSocketDisconnect, WebSocketDisconnected)
+
+async def receive_text(socket: WebSocket):
+    """The next message from the browser, or None if it wasn't text. Raises WebSocketDisconnect
+    once the browser has gone."""
+    message = await socket.receive()
+    if message["type"] == "websocket.disconnect":
+        raise WebSocketDisconnect(message.get("code", 1000))
+    return message.get("text")
+
 async def read_start(socket: WebSocket, kind: type[WatchSettings | PlaySettings]):
     """Waits for a good start message of this kind, answering anything else with an error."""
     while True:
+        text = await receive_text(socket)
         try:
-            return parse(kind, await socket.receive_text())
+            if text is None:
+                raise ValueError(NOT_TEXT)
+            return parse(kind, text)
         except ValueError as error:
             await socket.send_json({"type": "error", "message": str(error)})
 
@@ -66,10 +86,11 @@ async def pass_moves(socket: WebSocket, human: HumanAgent):
     error. Once the browser has gone, it tells human so, which ends the game."""
     try:
         while True:
-            problem = human.receive(await socket.receive_text())
+            text = await receive_text(socket)
+            problem = NOT_TEXT if text is None else human.receive(text)
             if problem is not None:
                 await socket.send_json({"type": "error", "message": problem})
-    except WebSocketDisconnect:
+    except GONE:
         pass
     finally:
         human.leave()
@@ -97,7 +118,7 @@ def create_app(web_dist: Path = WEB_DIST):
             settings = await read_start(socket, WatchSettings)
             await asyncio.to_thread(play_match, settings, sender(socket))
             await socket.close()
-        except (WebSocketDisconnect, asyncio.CancelledError):
+        except (*GONE, asyncio.CancelledError):
             # The browser left, or the server is quitting while a browser has stopped reading.
             pass
 
@@ -117,8 +138,12 @@ def create_app(web_dist: Path = WEB_DIST):
                 # tells the game the browser has gone, unless it's cancelled before it starts.
                 moves.cancel()
                 game.human.leave()
+                # Waits for moves to stop, so that anything unexpected it raised is raised here
+                # rather than lost.
+                with suppress(asyncio.CancelledError):
+                    await moves
             await socket.close()
-        except (WebSocketDisconnect, PlayerLeft, asyncio.CancelledError):
+        except (*GONE, PlayerLeft, asyncio.CancelledError):
             # The browser left, or the server is quitting.
             pass
 

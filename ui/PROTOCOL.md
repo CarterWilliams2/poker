@@ -143,7 +143,7 @@ Your move, sent after a `your_turn`:
 
 `action` is `fold`, `check` or `call`. The amount follows from the table, so the move has none. The `action` message that comes back reports it with your total bet, the same as any player's.
 
-A move that isn't open to you gets an `error`, and the server goes on waiting for one that is. That covers a check when there's a bet to call, a call when there's nothing to call, any move before your turn or after the one you've already made, and anything that isn't an `act`:
+A move that isn't open to you gets an `error`, and the server goes on waiting for one that is. That covers a check when there's a bet to call, a call when there's nothing to call, any move before your turn or after the one you've already made, and anything that isn't an `act`, binary frames included:
 
 ```json
 {"type": "error", "message": "you can't check when it's 4 to call"}

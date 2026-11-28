@@ -507,6 +507,7 @@ def test_the_socket_runs_the_default_match_with_only_a_type(address):
     ('{"type": "start", "seed": "seven"}', "seed"),
     ('{"type": "start", "max_hands": 0}', "max_hands"),
     ('{"type": "start", "seeds": 7}', "seeds"),
+    (b'{"type": "start"}', "not binary"),
 ])
 def test_a_bad_start_gets_an_error_and_a_good_one_still_works(address, text, problem):
     with connect(address, proxy=None) as browser:

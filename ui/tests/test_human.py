@@ -1,15 +1,19 @@
+import asyncio
+import gc
 import json
 import logging
 import random
 import re
 import threading
+import time
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
+from starlette.websockets import WebSocketDisconnect, WebSocketDisconnected
 from websockets.exceptions import ConnectionClosedOK
 from websockets.sync.client import connect
-from server.app import create_app
+from server.app import NOT_TEXT, create_app, pass_moves
 from server.engine import AGENTS, Action, Match
 from server.human import OPPONENTS, YOU, HumanAgent, PlayerLeft, PlayGame, PlaySettings
 from server.watch import parse
@@ -131,7 +135,8 @@ def engine_game(choose, opponents, chips, seed):
         hand = match.hands_played + 1
         turns.append((hand, legal, [card.value + card.suit for card in view.hand]))
         return Action(choose(legal, hand)), 0
-    seats = [(YOU, you)] + [(f"{bot.capitalize()} {number}", AGENTS[bot](random.Random(rng.random())))
+    seats = [(YOU, you)] + [(f"{bot.capitalize()} {number}",
+                             AGENTS[bot](random.Random(rng.random())))
                             for number, bot in enumerate(opponents, start=2)]
     match = Match(seats, chips, 1, 2, rng=random.Random(rng.random()))
     hands = []
@@ -308,7 +313,8 @@ def test_an_illegal_move_gets_an_error_and_it_keeps_waiting(legal, action, probl
 
 @pytest.mark.parametrize("text, problem", [
     ("not json", "Invalid JSON"),
-    ('{"type": "act", "action": "raise", "amount": 40}', "action: Input should be 'fold', 'check' or 'call'; amount"),
+    ('{"type": "act", "action": "raise", "amount": 40}',
+     "action: Input should be 'fold', 'check' or 'call'; amount"),
     ('{"type": "act"}', "action: Field required"),
     ('{"type": "start"}', "type: Input should be 'act'"),
     ('{"type": "act", "action": "Call"}', "action"),
@@ -344,7 +350,8 @@ def test_once_left_the_next_turn_ends_the_game():
 @pytest.fixture
 def address(caplog):
     """The address of /ws/play on a real server. Any error the server logs fails the test."""
-    with caplog.at_level(logging.ERROR), serving(create_app(Path("no-web-app")), "/ws/play") as found:
+    app = create_app(Path("no-web-app"))
+    with caplog.at_level(logging.ERROR), serving(app, "/ws/play") as found:
         yield found
     assert "Exception" not in caplog.text
 
@@ -392,6 +399,14 @@ def test_an_illegal_move_gets_an_error_without_ending_the_game(address):
     assert messages == play(caller, **SHORT_GAME)
 
 
+def test_a_binary_frame_gets_an_error_without_ending_the_game(address):
+    messages, errors = play_over_a_socket(address, SHORT_GAME, caller, lambda legal: b"call")
+    turns = [message for message in messages if message["type"] == "your_turn"]
+    assert errors == [NOT_TEXT] * len(turns)
+    assert len(turns) > 1
+    assert messages == play(caller, **SHORT_GAME)
+
+
 def test_a_message_that_is_not_a_move_gets_an_error_without_ending_the_game(address):
     messages, errors = play_over_a_socket(address, SHORT_GAME, caller, lambda legal: "not json")
     assert errors and all("Invalid JSON" in error for error in errors)
@@ -399,6 +414,7 @@ def test_a_message_that_is_not_a_move_gets_an_error_without_ending_the_game(addr
 
 
 @pytest.mark.parametrize("text, problem", [
+    (b'{"type": "start"}', NOT_TEXT),
     ('{"type": "start", "opponents": []}', "opponents"),
     (json.dumps({"type": "start", "opponents": ["random"] * 8}), "opponents"),
     ('{"type": "start", "opponents": ["wizard"]}',
@@ -497,3 +513,81 @@ def test_games_at_once_stay_separate(address):
     assert results["calls"] == play(caller, **{**SHORT_GAME, "seed": 3})
     assert results["folds"] == play(folder, **{**SHORT_GAME, "seed": 3})
     assert results["other"] == play(caller, **{**SHORT_GAME, "seed": 4})
+
+
+@pytest.fixture
+def games_running(monkeypatch):
+    """How many games the server has started that haven't stopped yet."""
+    running = []
+
+    class Counted(PlayGame):
+        def play(self):
+            running.append(self)
+            try:
+                super().play()
+            finally:
+                running.remove(self)
+    monkeypatch.setattr("server.app.PlayGame", Counted)
+    return running
+
+
+def errors_logged(caplog):
+    # A task whose exception nobody retrieved is only logged once it's collected.
+    gc.collect()
+    return [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+def test_a_move_between_turns_then_closing_the_tab_ends_the_game_quietly(address, caplog,
+                                                                         games_running):
+    # The second move gets "it isn't your turn" as the tab closes, so the server finds the socket
+    # gone while answering it, while the game is sending too. Either can notice first.
+    for seed in range(50):
+        with connect(address, proxy=None) as browser:
+            browser.send(json.dumps({"type": "start", "chips": 100000, "seed": seed}))
+            browser.send(act(folder(until_your_turn(browser)["legal"], 1)))
+            browser.send(act("call"))
+    deadline = time.monotonic() + PATIENCE
+    while games_running and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert games_running == []
+    assert errors_logged(caplog) == []
+
+
+class ClosingSocket:
+    """A socket whose browser sends one message and has gone by the time the answer goes out."""
+
+    def __init__(self, text, gone):
+        self.messages = [{"type": "websocket.receive", "text": text}]
+        self.gone = gone
+
+    async def receive(self):
+        return self.messages.pop(0)
+
+    async def send_json(self, message):
+        raise self.gone
+
+
+@pytest.mark.parametrize("gone", [WebSocketDisconnect(1006), WebSocketDisconnected("closed")])
+def test_the_browser_going_while_its_move_is_answered_just_ends_the_game(gone):
+    # The second way of finding it gone comes once something else already has, like the game.
+    human = HumanAgent(lambda legal: None)
+    asyncio.run(pass_moves(ClosingSocket(act("call"), gone), human))
+    with pytest.raises(PlayerLeft):
+        human(SimpleNamespace(legal=SimpleNamespace(**FACING_A_BET, can_call=True)))
+
+
+def test_a_crash_reading_moves_is_reported_and_ends_the_game(caplog, monkeypatch, finished):
+    def crash(self, text):
+        raise ValueError("crashed reading a move")
+    monkeypatch.setattr(HumanAgent, "receive", crash)
+    with caplog.at_level(logging.ERROR):
+        with serving(create_app(Path("no-web-app")), "/ws/play") as address:
+            with connect(address, proxy=None) as browser:
+                browser.send(json.dumps({"type": "start", "seed": 1}))
+                until_your_turn(browser)
+                browser.send(act("call"))
+                assert finished.wait(timeout=PATIENCE)
+        logged = errors_logged(caplog)
+    # Once, as the server's own error, and not lost in a task nobody looked at.
+    assert logged == ["Exception in ASGI application\n"]
+    assert "crashed reading a move" in caplog.text
