@@ -29,10 +29,13 @@ class Payout:
     unevenly, the first winner gets the odd chips.
 
     uncalled is how many of the pot's chips are its winner's own bet that nobody else matched,
-    which go back to them rather than being won. A side pot only one player could reach, such as
-    the part of an all-in that covers everyone else, is all uncalled. When the last player still
-    able to call folds instead, the part of the bet they faced is uncalled too, in a pot that
-    can also hold chips the bettor won, so is_uncalled_bet is False there.
+    which go back to them rather than being won: whatever the top bettor put in above everyone
+    else's total for the hand, folded players included. Only the last pot can have any. It can
+    also hold chips the bettor won, so is_uncalled_bet is False there.
+
+    A pot with only one eligible player isn't necessarily uncalled. If a player matched the bet
+    and then folded, their chips were won. Use is_uncalled_bet, not len(eligible), to tell a
+    returned bet from a won pot.
     """
     amount: int
     eligible: tuple[Player, ...]
