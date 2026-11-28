@@ -12,7 +12,7 @@ from websockets.exceptions import ConnectionClosedOK
 from websockets.sync.client import connect
 from server.app import create_app
 from server.engine import AGENTS, Card, Match, evaluate, hand_name
-from server.watch import WatchSettings, parse_start, play_match
+from server.watch import WatchSettings, parse, play_match
 
 # Seconds to wait for the server before failing. Each message takes far less.
 PATIENCE = 10
@@ -29,17 +29,17 @@ def watch(**settings):
 
 
 @contextmanager
-def serving(app):
-    """The address of /ws/watch with an app on real uvicorn, in this process so that coverage sees
-    it. The test client skips uvicorn, can't show a browser leaving because its socket never fails,
-    and waits forever if the server goes quiet."""
+def serving(app, path="/ws/watch"):
+    """The address of a socket, /ws/watch unless path says otherwise, with an app on real uvicorn,
+    in this process so that coverage sees it. The test client skips uvicorn, can't show a browser
+    leaving because its socket never fails, and waits forever if the server goes quiet."""
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_config=None))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     while not server.started:
         assert thread.is_alive()
         time.sleep(0.01)
-    yield f"ws://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}/ws/watch"
+    yield f"ws://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}{path}"
     server.should_exit = True
     thread.join(timeout=PATIENCE)
     assert not thread.is_alive()
@@ -451,7 +451,7 @@ def test_the_chips_and_blinds_come_from_the_settings():
 
 
 def test_the_defaults_seat_one_of_each_bot_for_a_thousand_hands():
-    settings = parse_start('{"type": "start"}')
+    settings = parse(WatchSettings, '{"type": "start"}')
     assert (settings.bots, settings.chips, settings.small_blind, settings.big_blind, settings.seed,
             settings.max_hands) == (list(AGENTS)[:8], 100, 1, 2, None, 1000)
 
@@ -507,6 +507,7 @@ def test_the_socket_runs_the_default_match_with_only_a_type(address):
     ('{"type": "start", "seed": "seven"}', "seed"),
     ('{"type": "start", "max_hands": 0}', "max_hands"),
     ('{"type": "start", "seeds": 7}', "seeds"),
+    (b'{"type": "start"}', "not binary"),
 ])
 def test_a_bad_start_gets_an_error_and_a_good_one_still_works(address, text, problem):
     with connect(address, proxy=None) as browser:

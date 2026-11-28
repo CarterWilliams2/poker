@@ -3,33 +3,22 @@ import random
 from typing import Callable, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from server.cards import card_text
-from server.engine import AGENTS, MAX_PLAYERS, MIN_PLAYERS, Match, evaluate, hand_name
+from server.engine import AGENTS, MAX_PLAYERS, MIN_PLAYERS, Match, TableView, evaluate, hand_name
 
 # How many cards are on the board once each street has been dealt.
 BOARD_SIZES = {"flop": 3, "turn": 4, "river": 5}
 
-class WatchSettings(BaseModel):
-    """The start message, which chooses the match. ui/PROTOCOL.md describes each field."""
+class TableSettings(BaseModel):
+    """What every start message can choose, watching or playing. ui/PROTOCOL.md describes each
+    field."""
     # Strict so that "100" isn't taken for 100, and a misspelled field is an error, not ignored.
     model_config = ConfigDict(strict=True, extra="forbid")
 
     type: Literal["start"]
-    bots: list[str] = Field(default_factory=lambda: list(AGENTS)[:MAX_PLAYERS],
-                            min_length=MIN_PLAYERS, max_length=MAX_PLAYERS)
     chips: int = Field(default=100, ge=1)
     small_blind: int = Field(default=1, ge=1)
     big_blind: int = Field(default=2, ge=1)
     seed: int | None = None
-    max_hands: int = Field(default=1000, ge=1)
-
-    @field_validator("bots")
-    @classmethod
-    def bots_exist(cls, bots: list[str]):
-        for bot in bots:
-            if bot not in AGENTS:
-                raise ValueError(f"there's no bot called {bot!r}, choose from "
-                                 f"{', '.join(sorted(AGENTS))}")
-        return bots
 
     @model_validator(mode="after")
     def blinds_in_order(self):
@@ -37,16 +26,45 @@ class WatchSettings(BaseModel):
             raise ValueError("small_blind can't be more than big_blind")
         return self
 
+def known_bots(bots: list[str]):
+    """The bots, if the engine has every one of them. Raises ValueError naming one it hasn't."""
+    for bot in bots:
+        if bot not in AGENTS:
+            raise ValueError(f"there's no bot called {bot!r}, choose from "
+                             f"{', '.join(sorted(AGENTS))}")
+    return bots
+
+class WatchSettings(TableSettings):
+    """The start message for watching, which chooses the match."""
+    bots: list[str] = Field(default_factory=lambda: list(AGENTS)[:MAX_PLAYERS],
+                            min_length=MIN_PLAYERS, max_length=MAX_PLAYERS)
+    max_hands: int = Field(default=1000, ge=1)
+
+    @field_validator("bots")
+    @classmethod
+    def bots_exist(cls, bots: list[str]):
+        return known_bots(bots)
+
 def describe(problem: dict):
     """One thing pydantic found wrong, as the field's name and what's wrong with it."""
     return ": ".join([*map(str, problem["loc"]), problem["msg"].removeprefix("Value error, ")])
 
-def parse_start(text: str):
-    """The settings in a start message. Raises ValueError saying what's wrong with them."""
+def parse(kind: type[BaseModel], text: str):
+    """A message from the browser, read as kind. Raises ValueError saying what's wrong with it."""
     try:
-        return WatchSettings.model_validate_json(text)
+        return kind.model_validate_json(text)
     except ValidationError as error:
         raise ValueError("; ".join(map(describe, error.errors()))) from None
+
+def pick_seed(settings: TableSettings):
+    """The settings' seed, or a new one when they have none, so that any match can be replayed."""
+    return random.randrange(2 ** 32) if settings.seed is None else settings.seed
+
+def bot_seats(bots: list[str], rng: random.Random, first_number: int = 1):
+    """A named seat for each bot, numbered from first_number, like "Tuned 1". Each bot gets its own
+    random source from rng, the way simulate.py seeds them."""
+    return [(f"{bot.capitalize()} {number}", AGENTS[bot](random.Random(rng.random())))
+            for number, bot in enumerate(bots, start=first_number)]
 
 def card_texts(cards):
     return [card_text(card) for card in cards]
@@ -59,19 +77,21 @@ class MatchReporter:
     _table is the table as of the last message. It can't simply be read from the game, because the
     game may have moved on: a call that ends a betting round is only seen once the next street has
     cleared the bets, and the last action of a hand only once the winners have been paid.
+
+    With a viewer, it reports the match as the player of that name sees it: everyone else's cards
+    stay face down until a showdown, and the match ends when the viewer runs out of chips. Without
+    one, it shows every player's cards, for watching.
     """
 
-    def __init__(self, settings: WatchSettings, seed: int, send: Callable[[str], None]):
-        self._max_hands = settings.max_hands
+    def __init__(self, settings: TableSettings, seats: list, seed: int, deck_rng: random.Random,
+                 send: Callable[[str], None], max_hands: int | None = None,
+                 viewer: str | None = None):
+        self._max_hands = max_hands
         self._seed = seed
         self._send = send
-        # Seeds the bots and the deck the way simulate.py does.
-        rng = random.Random(seed)
-        seats = [(f"{bot.capitalize()} {number}",
-                  self._looking_first(AGENTS[bot](random.Random(rng.random()))))
-                 for number, bot in enumerate(settings.bots, start=1)]
-        self._match = Match(seats, settings.chips, settings.small_blind, settings.big_blind,
-                            rng=random.Random(rng.random()))
+        self._match = Match([(name, self._looking_first(agent)) for name, agent in seats],
+                            settings.chips, settings.small_blind, settings.big_blind, rng=deck_rng)
+        self._viewer = next((p for p in self._match.players if p.name == viewer), None)
         self._seats = {player.name: {"name": player.name, "chips": player.chips, "bet": 0,
                                      "cards": [], "folded": False, "place": None}
                        for player in self._match.players}
@@ -92,10 +112,17 @@ class MatchReporter:
 
     def play(self):
         self._report("match_start", seed=self._seed)
-        standings = self._match.run(self._max_hands, self._finish_hand)
-        self._report("match_over", hands_played=self._match.hands_played,
+        match = self._match
+        while not (match.is_over() or match.hands_played == self._max_hands
+                   or self._viewer in match.eliminated):
+            self._finish_hand(match.play_hand())
+        self._report("match_over", hands_played=match.hands_played,
                      standings=[{"name": player.name, "chips": player.chips, "place": place}
-                                for place, player in enumerate(standings, start=1)])
+                                for place, player in enumerate(match.standings(), start=1)])
+
+    def report_turn(self, legal):
+        """Tells the viewer it's their turn, and what they can do, from their view's legal."""
+        self._report("your_turn", legal={"can_check": legal.can_check, "to_call": legal.to_call})
 
     def _report(self, kind: str, **details):
         self._send(json.dumps({"type": kind, **details, "table": self._table},
@@ -124,12 +151,22 @@ class MatchReporter:
         small_blind, big_blind = [p.name for p in seated if p.committed_this_hand > 0]
         self._table.update(hand=self._table["hand"] + 1, street="preflop", button=seated[0].name,
                            small_blind=small_blind, big_blind=big_blind, board=[])
+        hole_cards = self._hole_cards()
         for player in self._match.players:
             self._seats[player.name].update(bet=player.committed_this_hand, folded=False,
-                                            cards=card_texts(player.hand))
+                                            cards=hole_cards.get(player.name, []))
         self._update_chips()
         self._hand_started = True
         self._report("hand_start")
+
+    def _hole_cards(self):
+        """The cards each player was dealt this hand, by name, as the reporter may show them. The
+        viewer sees only their own, through the engine's view from their seat, and everyone else
+        dealt in gets None, for cards face down."""
+        if self._viewer is None:
+            return {player.name: card_texts(player.hand) for player in self._match.game.seated}
+        view = TableView.for_player(self._viewer, self._match.game)
+        return {**{seat.name: None for seat in view.seats}, view.name: card_texts(view.hand)}
 
     def _update_chips(self):
         players = self._match.players
@@ -157,7 +194,7 @@ class MatchReporter:
         self._table.update(street=street, board=board)
         self._report("street", street=street, cards=new_cards)
 
-    def _finish_hand(self, _hands_played: int, results: list):
+    def _finish_hand(self, results: list):
         self._look()
         game = self._match.game
         in_hand = [player for player in game.seated if not player.folded]
@@ -173,6 +210,9 @@ class MatchReporter:
 
     def _report_showdown(self, in_hand: list, board: list):
         self._table["street"] = "showdown"
+        # Turns over the cards of everyone still in. When watching, they were face up already.
+        for player in in_hand:
+            self._seats[player.name]["cards"] = card_texts(player.hand)
         self._report("showdown", hands=[{"name": player.name, "cards": card_texts(player.hand),
                                          "hand": hand_name(evaluate(player.hand + board))}
                                         for player in in_hand])
@@ -199,5 +239,9 @@ def play_match(settings: WatchSettings, send: Callable[[str], None]):
     """Plays the match settings describe, passing each message to send as JSON text, and returns
     when it's over. If send raises, the match stops there. Without a seed it picks one, which the
     first message reports, so any match can be replayed."""
-    seed = random.randrange(2 ** 32) if settings.seed is None else settings.seed
-    MatchReporter(settings, seed, send).play()
+    seed = pick_seed(settings)
+    # Seeds the bots and then the deck, the way simulate.py does.
+    rng = random.Random(seed)
+    seats = bot_seats(settings.bots, rng)
+    MatchReporter(settings, seats, seed, random.Random(rng.random()), send,
+                  max_hands=settings.max_hands).play()

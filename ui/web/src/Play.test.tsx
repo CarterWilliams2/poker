@@ -1,0 +1,229 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { pauseAfter } from './events.ts'
+import { FakeSocket, sockets, useFakeSockets } from './fakeSocket.ts'
+import Play from './Play.tsx'
+import type { TableMessage, YourTurnMessage } from './protocol.ts'
+import PLAYING from '../../fixtures/playing.json'
+
+// A game recorded from the server, with a script making your moves.
+const GAME = PLAYING as TableMessage[]
+const TURNS = GAME.flatMap((message, index) => (message.type === 'your_turn' ? [index] : []))
+
+beforeEach(useFakeSockets)
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+// Opens the page and connects it to the server.
+function playing() {
+  const page = render(<Play />)
+  sockets[0].connect()
+  return page
+}
+
+const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms))
+
+// Sends the game's messages from `from` up to and including the next your_turn, the way the server
+// does before it waits for your move, and plays them all. Returns where the next ones start.
+function serveTurn(from: number) {
+  const turn = TURNS.find((index) => index >= from)!
+  for (const message of GAME.slice(from, turn + 1)) sockets[0].receive(message)
+  for (const message of GAME.slice(from, turn)) wait(pauseAfter(message))
+  return turn + 1
+}
+
+const status = () => screen.getByRole('heading', { name: 'Play' }).nextElementSibling!.textContent
+const moves = () =>
+  within(screen.getByRole('group', { name: 'Your move' }))
+    .queryAllByRole('button')
+    .map((button) => button.textContent)
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+const sent = () => sockets[0].sent.slice(1).map((text) => JSON.parse(text))
+const faceDown = (name: string) =>
+  within(screen.getByRole('region', { name })).queryAllByRole('img', { name: 'Face-down card' })
+    .length
+
+test('asks this address for a game, once connected', () => {
+  render(<Play />)
+  expect(sockets[0].url).toBe(`ws://${location.host}/ws/play`)
+  expect(sockets[0].sent).toEqual([])
+  sockets[0].connect()
+  expect(sockets[0].sent).toEqual(['{"type":"start"}'])
+  expect(status()).toBe('Starting the game…')
+})
+
+test('offers your moves only once the moves before yours have played back', () => {
+  playing()
+  const next = serveTurn(0)
+  click('Call 2')
+  // After your move, the server sends everything up to your next turn at once.
+  const turn = TURNS[1]
+  for (const message of GAME.slice(next, turn + 1)) sockets[0].receive(message)
+  for (const message of GAME.slice(next, turn)) {
+    expect(moves()).toEqual([])
+    expect(status()).toBe('Hand 1')
+    wait(pauseAfter(message))
+  }
+  expect(moves()).toEqual(['Fold', 'Call 2'])
+  expect(status()).toBe('Hand 1: your turn')
+})
+
+test('the first turn offers fold and call, with what calling costs', () => {
+  playing()
+  serveTurn(0)
+  expect(moves()).toEqual(['Fold', 'Call 2'])
+  expect(status()).toBe('Hand 1: your turn')
+})
+
+test('making a move sends it and takes the buttons away until your next turn', () => {
+  playing()
+  const next = serveTurn(0)
+  click('Call 2')
+  expect(sent()).toEqual([{ type: 'act', action: 'call' }])
+  expect(moves()).toEqual([])
+  // Your move shows as soon as it comes back.
+  sockets[0].receive(GAME[next])
+  expect(
+    within(screen.getByRole('region', { name: 'You' })).getByTitle('Last action').textContent,
+  ).toBe('Calls 2')
+  for (const message of GAME.slice(next + 1, TURNS[1] + 1)) sockets[0].receive(message)
+  for (const message of GAME.slice(next, TURNS[1])) wait(pauseAfter(message))
+  expect(moves()).toEqual(['Fold', 'Call 2'])
+})
+
+test('with nothing to call, it offers a check instead', () => {
+  playing()
+  let next = 0
+  while (!(GAME[TURNS.find((index) => index >= next)!] as YourTurnMessage).legal.can_check) {
+    next = serveTurn(next)
+    click(moves()[1]!)
+  }
+  serveTurn(next)
+  expect(moves()).toEqual(['Fold', 'Check'])
+  click('Check')
+  expect(sent().at(-1)).toEqual({ type: 'act', action: 'check' })
+})
+
+test('says when calling puts you all-in, and folding sends a fold', () => {
+  playing()
+  let next = 0
+  for (const _ of TURNS.slice(0, -1)) {
+    next = serveTurn(next)
+    click(moves()[1]!)
+  }
+  serveTurn(next)
+  const last = GAME[TURNS.at(-1)!] as YourTurnMessage
+  expect(last.legal.to_call).toBe(last.table.seats[0].chips)
+  expect(moves()).toEqual(['Fold', `Call ${last.legal.to_call}, all in`])
+  click('Fold')
+  expect(sent().at(-1)).toEqual({ type: 'act', action: 'fold' })
+})
+
+test("the bots' cards are face down until the showdown turns them over", () => {
+  playing()
+  sockets[0].receive(GAME[0])
+  sockets[0].receive(GAME[1])
+  wait(pauseAfter(GAME[0]))
+  expect(faceDown('Random 2')).toBe(2)
+  expect(faceDown('Calling 3')).toBe(2)
+  expect(faceDown('You')).toBe(0)
+  expect(
+    within(screen.getByRole('region', { name: 'You' })).getAllByRole('img', { name: / of / }),
+  ).toHaveLength(2)
+
+  const showdown = GAME.findIndex((message) => message.type === 'showdown')
+  for (const message of GAME.slice(2, showdown + 1)) sockets[0].receive(message)
+  for (const _ of GAME.slice(1, showdown))
+    fireEvent.click(screen.getByRole('button', { name: 'Step' }))
+  expect(faceDown('Random 2')).toBe(0)
+  expect(faceDown('Calling 3')).toBe(0)
+})
+
+test('a move the server turns down gives the buttons back, with why', () => {
+  playing()
+  const next = serveTurn(0)
+  click('Call 2')
+  sockets[0].receive({ type: 'error', message: "you can't check when it's 2 to call" })
+  expect(screen.getByRole('alert').textContent).toBe(
+    "The server turned that move down: you can't check when it's 2 to call",
+  )
+  expect(moves()).toEqual(['Fold', 'Call 2'])
+  click('Call 2')
+  expect(moves()).toEqual([])
+  expect(screen.queryByRole('alert')).toBeNull()
+  sockets[0].receive(GAME[next])
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(sent()).toHaveLength(2)
+})
+
+test('says where you finished when the game is over', () => {
+  playing()
+  for (const message of GAME) sockets[0].receive(message)
+  for (const _ of GAME) fireEvent.click(screen.getByRole('button', { name: 'Step' }))
+  expect(status()).toBe('You finished 2nd after 4 hands')
+  expect(moves()).toEqual([])
+  expect(screen.getByText('Reload the page to play again.')).toBeTruthy()
+})
+
+test('says when you won, and in one hand', () => {
+  playing()
+  const over = GAME.at(-1)!
+  sockets[0].receive({
+    ...over,
+    hands_played: 1,
+    standings: [{ name: 'You', chips: 30, place: 1 }],
+  })
+  expect(status()).toBe('You won after 1 hand')
+})
+
+test('the hand log says what you did in your own words', () => {
+  playing()
+  const next = serveTurn(0)
+  click('Call 2')
+  sockets[0].receive(GAME[next])
+  const log = screen.getByRole('complementary', { name: 'Hand log' })
+  expect(within(log).getAllByRole('listitem').at(-1)!.textContent).toBe('You call 25')
+})
+
+test('a start the server turns down is shown, with nothing to play', () => {
+  playing()
+  sockets[0].receive({ type: 'error', message: 'opponents: List should have at least 1 item' })
+  expect(screen.getByRole('alert').textContent).toBe('opponents: List should have at least 1 item')
+  expect(screen.queryByRole('region', { name: 'Table' })).toBeNull()
+})
+
+test('a connection lost on your turn says so and takes the buttons away', () => {
+  playing()
+  serveTurn(0)
+  sockets[0].drop()
+  expect(screen.getByRole('alert').textContent).toContain('python ui/play.py')
+  expect(moves()).toEqual([])
+})
+
+test('leaving the page closes the connection, which ends the game', () => {
+  const { unmount } = playing()
+  serveTurn(0)
+  unmount()
+  expect(sockets[0].readyState).toBe(FakeSocket.CLOSED)
+  expect(sockets[0].onmessage).toBeNull()
+})
+
+test('under StrictMode only one game is played, and moves go to it', () => {
+  render(
+    <StrictMode>
+      <Play />
+    </StrictMode>,
+  )
+  for (const socket of sockets) socket.connect()
+  expect(sockets[0].readyState).toBe(FakeSocket.CLOSED)
+  for (const message of GAME.slice(0, TURNS[0] + 1)) sockets[1].receive(message)
+  for (const message of GAME.slice(0, TURNS[0])) wait(pauseAfter(message))
+  click('Call 2')
+  expect(sockets[1].sent).toEqual(['{"type":"start"}', '{"type":"act","action":"call"}'])
+  expect(sockets[0].sent).toEqual([])
+})

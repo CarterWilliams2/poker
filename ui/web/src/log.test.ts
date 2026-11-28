@@ -10,6 +10,7 @@ const SAMPLES = import.meta.glob<TableMessage[]>('../../fixtures/*.json', {
 const SPLIT_POT = SAMPLES['../../fixtures/split-pot.json']
 const HEADS_UP = SAMPLES['../../fixtures/heads-up.json']
 const SIX_SEATS = SAMPLES['../../fixtures/six-seats.json']
+const PLAYING = SAMPLES['../../fixtures/playing.json']
 
 // Each street as its name and lines, with each line as "name text cards, hand: pot".
 function written(log: HandLog | null) {
@@ -164,4 +165,29 @@ test('logs everything that happens in every sample, once, with the pot as the ta
       expect(log!.hand).toBe(message.table.hand)
     })
   }
+})
+
+test('says what you did as you would say it', () => {
+  const lines = PLAYING.flatMap(
+    (_, index) =>
+      handLog(PLAYING, index)?.streets.flatMap((street) =>
+        street.lines.filter((line) => line.name === 'You' && line.latest).map((line) => line.text),
+      ) ?? [],
+  )
+  expect(new Set(lines)).toEqual(
+    new Set([
+      'post a small blind of 1',
+      'post a big blind of 2',
+      'call 2',
+      'call 4',
+      'check',
+      'fold',
+      'show',
+      'win 6',
+      'call 3',
+      'are out, in 2nd place',
+    ]),
+  )
+  // Everyone else is spoken of as before.
+  expect(written(handLog(PLAYING, 4))[0]).toContain('Random 2 raises to 4: 8')
 })

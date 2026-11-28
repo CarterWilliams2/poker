@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react'
-import Card from './Card.tsx'
+import Card, { CardBack } from './Card.tsx'
 import type { Bubbles } from './events.ts'
 import type { SeatState, TableState } from './protocol.ts'
 import { seatDirection } from './seats.ts'
@@ -69,9 +69,9 @@ function Seat({ seat, direction, hasButton, bubble, swept }: SeatProps) {
   return (
     <section className="seat" aria-label={seat.name} style={place}>
       <div className="seat-cards">
-        {seat.cards.map((card) => (
-          <Card key={card} card={card} />
-        ))}
+        {seat.cards === null
+          ? [0, 1].map((index) => <CardBack key={index} />)
+          : seat.cards.map((card) => <Card key={card} card={card} />)}
       </div>
       <div className="nameplate">
         <span className="seat-name">{seat.name}</span>

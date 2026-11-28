@@ -41,6 +41,8 @@ function cardsIn(section: HTMLElement) {
     .map((card) => card.getAttribute('aria-label'))
 }
 
+const faceDownIn = (section: HTMLElement) =>
+  within(section).queryAllByRole('img', { name: 'Face-down card' }).length
 const stackIn = (seat: HTMLElement) => within(seat).getByTitle('Stack').textContent
 const betIn = (seat: HTMLElement) => within(seat).queryByTitle('Bet')?.textContent
 const potOnTable = () => Number(screen.getByText(/^Pot /).textContent!.replace('Pot ', ''))
@@ -60,6 +62,20 @@ test("draws each player's name, stack and cards", () => {
   expect(cardsIn(seatOf('Tuned 1'))).toEqual(['Ace of spades', '10 of hearts'])
   expect(stackIn(seatOf('Random 2'))).toBe('7')
   expect(cardsIn(seatOf('Random 2'))).toEqual([])
+})
+
+test("draws another player's cards face down while the server keeps them hidden", () => {
+  render(
+    <Table
+      table={table({
+        seats: [seat('You', { cards: ['AS', '10H'] }), seat('Random 2', { cards: null })],
+      })}
+    />,
+  )
+  expect(cardsIn(seatOf('You'))).toEqual(['Ace of spades', '10 of hearts'])
+  expect(faceDownIn(seatOf('You'))).toBe(0)
+  expect(cardsIn(seatOf('Random 2'))).toEqual([])
+  expect(faceDownIn(seatOf('Random 2'))).toBe(2)
 })
 
 test('shows a bet only for a player who has one', () => {
@@ -186,7 +202,8 @@ test('draws every sample state at every table size', MANY_TABLES, () => {
       state.seats.forEach(({ name, chips, bet, cards }, index) => {
         expect(stackIn(seats[index])).toBe(String(chips))
         expect(betIn(seats[index])).toBe(bet > 0 ? String(bet) : undefined)
-        expect(cardsIn(seats[index])).toEqual(cards.map(cardName))
+        expect(cardsIn(seats[index])).toEqual((cards ?? []).map(cardName))
+        expect(faceDownIn(seats[index])).toBe(cards === null ? 2 : 0)
         expect(within(seats[index]).queryAllByLabelText('Dealer button')).toHaveLength(
           name === state.button ? 1 : 0,
         )

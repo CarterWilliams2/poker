@@ -1,6 +1,6 @@
 # Poker UI
 
-A browser UI for the poker engine at the repo root. So far it deals two hands and a board from the engine's deck, names each hand with the engine's hand evaluator and shows which one wins. It can also play a match between the engine's bots and redraw the poker table with everything that happens.
+A browser UI for the poker engine at the repo root. So far it deals two hands and a board from the engine's deck, names each hand with the engine's hand evaluator and shows which one wins. It can also play a match between the engine's bots and redraw the poker table with everything that happens, and seat you at a table with them to play.
 
 ## Setup
 
@@ -59,9 +59,29 @@ Then type a start message and press Enter. Each line back is one thing that happ
 
 The same `seed` always gives exactly the same match. When the match is over the server closes the socket and the command ends by itself. To leave sooner, press Ctrl-D, which ends the match too.
 
+## Play
+
+http://127.0.0.1:8000/play seats you at a table with three of the engine's bots: Tuned, the strongest, Calling, which calls every bet, and Random, which does anything. Everyone starts with 100 chips, and the blinds are 1 and 2. You sit at the bottom, as **You**. Reload the page for a new game.
+
+The bots' moves play back at the same pace as watching, and the same playback buttons work here. The bots' cards are face down, and only turn over if they're still in at the showdown. When it's your turn, the line above the table says so and buttons below it offer your moves:
+
+- **Fold**, any time.
+- **Check**, when there's nothing to call.
+- **Call** and the amount, when there's a bet to call. It says **all in** when calling takes every chip you have.
+
+Raising isn't there yet. The game goes straight on from one hand to the next, and ends when you run out of chips or have all of them. The line above the table then says where you finished.
+
+The page plays over `ws://127.0.0.1:8000/ws/play`. You can play from the terminal too, from the repo root:
+
+```sh
+.venv/bin/python -m websockets ws://127.0.0.1:8000/ws/play
+```
+
+Type `{"type": "start", "seed": 7}` and press Enter. After each `your_turn` line, type a move such as `{"type": "act", "action": "call"}`. A move you can't make, like checking when there's a bet, gets an `error` line, and the game waits for another. [`PROTOCOL.md`](PROTOCOL.md) describes the messages. Pressing Ctrl-D leaves, which ends the game.
+
 ## Review the table
 
-http://127.0.0.1:8000/dev/fixtures draws the poker table at every moment of the matches recorded in `fixtures/`, with every table size from 2 to 8 seats. Above each table is the message it was drawn from. It's there to check how the table looks after changing it. With [`npm run dev`](#develop) running, http://127.0.0.1:5173/dev/fixtures updates as you save.
+http://127.0.0.1:8000/dev/fixtures draws the poker table at every moment of the matches recorded in `fixtures/`, with every table size from 2 to 8 seats, and of a game played from your seat, with the bots' cards face down. Above each table is the message it was drawn from. It's there to check how the table looks after changing it. With [`npm run dev`](#develop) running, http://127.0.0.1:5173/dev/fixtures updates as you save.
 
 The pot in the middle only counts chips already collected. A bet stays in front of its player until the betting round ends, so every number on the table adds up to the chips the match started with.
 

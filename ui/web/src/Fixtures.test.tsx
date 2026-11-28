@@ -63,10 +63,12 @@ test("shows each player's last action this betting round", () => {
 
 test('goes through every table size, smallest first', () => {
   const headings = [...page.querySelectorAll('h2')].map((heading) => heading.textContent)
+  // The game played from your seat is the second with 3 seats.
   expect(headings.map((heading) => Number(heading!.match(/(\d+) seats/)![1]))).toEqual([
-    2, 3, 4, 5, 6, 7, 8,
+    2, 3, 3, 4, 5, 6, 7, 8,
   ])
   expect(headings[0]).toBe('heads-up: 2 seats, 16 states')
+  expect(headings[1]).toBe('playing: 3 seats, 50 states')
 })
 
 test('links to each sample', () => {

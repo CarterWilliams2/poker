@@ -1,0 +1,593 @@
+import asyncio
+import gc
+import json
+import logging
+import random
+import re
+import threading
+import time
+from contextlib import ExitStack
+from pathlib import Path
+from types import SimpleNamespace
+import pytest
+from starlette.websockets import WebSocketDisconnect, WebSocketDisconnected
+from websockets.exceptions import ConnectionClosedOK
+from websockets.sync.client import connect
+from server.app import NOT_TEXT, create_app, pass_moves
+from server.engine import AGENTS, Action, Match
+from server.human import OPPONENTS, YOU, HumanAgent, PlayerLeft, PlayGame, PlaySettings
+from server.watch import parse
+from test_watch import PATIENCE, chips_on_table, receive, seat, serving
+
+CARD = re.compile(r"(10|[2-9JQKA])[HDCS]")
+
+SHORT_GAME = {"opponents": ["calling", "random"], "chips": 10, "seed": 1}
+
+
+def caller(legal, hand):
+    """Calls every bet and checks when there's none, like the engine's calling station."""
+    return "check" if legal["can_check"] else "call"
+
+
+def folder(legal, hand):
+    """Folds to every bet and checks when there's none."""
+    return "check" if legal["can_check"] else "fold"
+
+
+def every_third_hand_folds(legal, hand):
+    return folder(legal, hand) if hand % 3 == 0 else caller(legal, hand)
+
+
+def act(action):
+    return json.dumps({"type": "act", "action": action})
+
+
+def play(choose=caller, **settings):
+    """Every message of a game, decoded, with choose(legal, hand) picking each of your moves."""
+    messages = []
+    game = None
+
+    def send(text):
+        message = json.loads(text)
+        messages.append(message)
+        if message["type"] == "your_turn":
+            move = choose(message["legal"], message["table"]["hand"])
+            assert game.human.receive(act(move)) is None
+    game = PlayGame(PlaySettings(type="start", **settings), send)
+    game.play()
+    return messages
+
+
+@pytest.fixture(scope="module")
+def games():
+    """Games at every table size, short and deep stacks, with every way of playing."""
+    simple_bots = ["random", "calling", "aggressive", "random", "calling", "random", "random"]
+    found = [play(choose, opponents=simple_bots[:size], chips=chips, seed=seed)
+             for choose in (caller, folder, every_third_hand_folds)
+             for size in range(1, 8) for chips in (4, 20) for seed in range(3)]
+    found += [play(caller, opponents=[bot, "random"], chips=30, seed=seed)
+              for bot in AGENTS for seed in range(2)]
+    return found
+
+
+def card_texts_in(value):
+    """Every card written anywhere in a message, however deep."""
+    if isinstance(value, str):
+        return [value] if CARD.fullmatch(value) else []
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return [card for item in value for card in card_texts_in(item)]
+    return []
+
+
+def test_nobody_elses_cards_are_sent_until_a_showdown_turns_them_over(games):
+    revealed = kept_hidden = 0
+    for messages in games:
+        shown = set()
+        for message in messages:
+            table = message["table"]
+            if message["type"] == "hand_start":
+                shown = set()
+            if message["type"] == "showdown":
+                theirs = [entry["cards"] for entry in message["hands"] if entry["name"] != YOU]
+                shown.update(card for cards in theirs for card in cards)
+                revealed += len(theirs)
+            yours = seat(table, YOU)["cards"] or []
+            assert set(card_texts_in(message)) <= {*yours, *table["board"], *shown}, message
+            if message["type"] == "pot" and not shown:
+                kept_hidden += sum(other["cards"] is None for other in table["seats"])
+    assert revealed and kept_hidden
+
+
+def test_everyone_else_dealt_in_has_cards_face_down_until_they_fold_or_show(games):
+    folds = 0
+    for messages in games:
+        for message in messages:
+            table = message["table"]
+            for other in table["seats"]:
+                if other["name"] == YOU or table["street"] == "showdown":
+                    continue
+                if other["folded"]:
+                    folds += 1
+                    assert other["cards"] == []
+                elif message["type"] != "match_start" and other["place"] is None:
+                    assert other["cards"] is None
+                else:
+                    assert other["cards"] in ([], None)
+            if message["type"] == "hand_start":
+                assert len(seat(table, YOU)["cards"]) == 2
+            if message["type"] == "showdown":
+                for entry in message["hands"]:
+                    assert seat(table, entry["name"])["cards"] == entry["cards"]
+    assert folds
+
+
+def engine_game(choose, opponents, chips, seed):
+    """Plays the same game on the engine directly, seated and seeded the way server/human.py
+    does, and records each hand and each of your turns."""
+    rng = random.Random(seed)
+    turns = []
+    match = None
+
+    def you(view):
+        legal = {"can_check": view.legal.can_check, "to_call": view.legal.to_call}
+        hand = match.hands_played + 1
+        turns.append((hand, legal, [card.value + card.suit for card in view.hand]))
+        return Action(choose(legal, hand)), 0
+    seats = [(YOU, you)] + [(f"{bot.capitalize()} {number}",
+                             AGENTS[bot](random.Random(rng.random())))
+                            for number, bot in enumerate(opponents, start=2)]
+    match = Match(seats, chips, 1, 2, rng=random.Random(rng.random()))
+    hands = []
+    while not match.is_over() and match.players[0] not in match.eliminated:
+        pots = match.play_hand()
+        game = match.game
+        left = [player for player in game.seated if not player.folded]
+        hands.append({
+            "actions": [(player.name, action.value, amount)
+                        for player, _, action, amount in game.history],
+            "board": [card.value + card.suit for card in game.community_cards],
+            "pots": [[amount, [winner.name for winner in winners]] for amount, winners in pots],
+            "chips": {player.name: player.chips for player in match.players},
+            "shown": {player.name: [card.value + card.suit for card in player.hand]
+                      for player in left} if len(left) > 1 else {},
+        })
+    return {"hands": hands, "turns": turns,
+            "standings": [player.name for player in match.standings()]}
+
+
+def reported_game(messages):
+    """The same record, from the messages."""
+    hands = []
+    for message in messages:
+        table = message["table"]
+        if message["type"] == "hand_start":
+            hands.append({"actions": [], "board": [], "pots": [], "chips": {}, "shown": {}})
+        elif message["type"] == "action":
+            hands[-1]["actions"].append((message["name"], message["action"], message["amount"]))
+        elif message["type"] == "showdown":
+            hands[-1]["shown"] = {entry["name"]: entry["cards"] for entry in message["hands"]}
+        elif message["type"] == "pot":
+            hands[-1]["pots"].append([message["amount"], message["winners"]])
+        if hands and message["type"] != "match_over":
+            hands[-1]["board"] = table["board"]
+            hands[-1]["chips"] = {seat["name"]: seat["chips"] for seat in table["seats"]}
+    return {"hands": hands,
+            "turns": [(message["table"]["hand"], message["legal"],
+                       seat(message["table"], YOU)["cards"])
+                      for message in messages if message["type"] == "your_turn"],
+            "standings": [entry["name"] for entry in messages[-1]["standings"]]}
+
+
+@pytest.mark.parametrize("choose, opponents, chips, seed", [
+    (caller, ["random"], 20, 1),
+    (folder, ["random", "aggressive", "calling"], 30, 2),
+    (every_third_hand_folds, ["random", "calling", "random", "aggressive", "random", "calling",
+                              "random"], 40, 3),
+    (caller, ["tuned", "strength", "tight"], 30, 4),
+    (every_third_hand_folds, OPPONENTS, 100, 5),
+])
+def test_the_messages_match_what_the_engine_did(choose, opponents, chips, seed):
+    reported = reported_game(play(choose, opponents=opponents, chips=chips, seed=seed))
+    assert reported == engine_game(choose, opponents, chips, seed)
+    assert len(reported["turns"]) > 1
+
+
+def test_messages_come_in_order_with_your_move_right_after_your_turn(games):
+    letters = {"match_start": "M", "hand_start": "H", "action": "a", "street": "s", "showdown": "S",
+               "pot": "p", "busted": "b", "match_over": "O", "your_turn": "T"}
+    for messages in games:
+        order = "".join("y" if message["type"] == "action" and message["name"] == YOU
+                        else letters[message["type"]] for message in messages)
+        assert re.fullmatch(r"M(H(Ty|[as])*S?p+b*)+O", order), order
+
+
+def test_your_turn_changes_nothing_on_the_table_and_says_what_you_can_do(games):
+    seen = set()
+    for messages in games:
+        for before, message in zip(messages, messages[1:]):
+            if message["type"] != "your_turn":
+                continue
+            table, legal = message["table"], message["legal"]
+            assert table == before["table"]
+            you = seat(table, YOU)
+            # Exactly what the engine allowed is checked against the engine itself, above.
+            to_match = max(other["bet"] for other in table["seats"]) - you["bet"]
+            assert legal["can_check"] == (legal["to_call"] == 0)
+            assert min(to_match, you["chips"]) <= legal["to_call"] <= you["chips"]
+            assert you["chips"] > 0 and not you["folded"]
+            seen.add((legal["can_check"], legal["to_call"] == you["chips"]))
+    assert seen == {(True, False), (False, False), (False, True)}
+
+
+def test_no_chips_appear_or_vanish(games):
+    for messages in games:
+        total = chips_on_table(messages[0]["table"])
+        assert all(chips_on_table(message["table"]) == total for message in messages)
+
+
+def test_the_game_ends_when_you_run_out_of_chips_or_have_them_all(games):
+    out = won = 0
+    for messages in games:
+        over = messages[-1]
+        assert over["type"] == "match_over"
+        you = seat(over["table"], YOU)
+        if you["chips"] == 0:
+            out += 1
+            # The hand you went out in is the last one.
+            busted = [message for message in messages if message["type"] == "busted"
+                      and message["name"] == YOU]
+            assert busted[0]["table"]["hand"] == over["table"]["hand"]
+            assert [entry["place"] for entry in over["standings"] if entry["name"] == YOU] == [
+                busted[0]["place"]]
+        else:
+            won += 1
+            assert over["standings"][0] == {"name": YOU, "chips": chips_on_table(over["table"]),
+                                            "place": 1}
+    assert out and won
+
+
+def test_the_same_seed_and_moves_give_the_same_game():
+    settings = {"opponents": ["random", "calling", "random"], "chips": 30, "seed": 7}
+    assert play(every_third_hand_folds, **settings) == play(every_third_hand_folds, **settings)
+    assert play(caller, **settings) != play(folder, **settings)
+    assert play(caller, **{**settings, "seed": 8}) != play(caller, **settings)
+
+
+def test_without_a_seed_it_picks_one_that_replays_the_game():
+    first = play(caller, opponents=["random"], chips=20)
+    second = play(caller, opponents=["random"], chips=20)
+    assert first[0]["seed"] != second[0]["seed"]
+    assert play(caller, opponents=["random"], chips=20, seed=first[0]["seed"]) == first
+
+
+def test_the_defaults_seat_you_first_with_three_bots():
+    settings = parse(PlaySettings, '{"type": "start"}')
+    assert (settings.opponents, settings.chips, settings.small_blind, settings.big_blind,
+            settings.seed) == (["tuned", "calling", "random"], 100, 1, 2, None)
+    first = play(folder, seed=1)[0]
+    assert [other["name"] for other in first["table"]["seats"]] == [
+        "You", "Tuned 2", "Calling 3", "Random 4"]
+    assert all(other["chips"] == 100 for other in first["table"]["seats"])
+
+
+def test_the_chips_blinds_and_opponents_come_from_the_settings():
+    messages = play(caller, opponents=["calling", "calling"], chips=500, small_blind=5,
+                    big_blind=10, seed=1)
+    assert [other["name"] for other in messages[0]["table"]["seats"]] == [
+        "You", "Calling 2", "Calling 3"]
+    assert all(other["chips"] == 500 for other in messages[0]["table"]["seats"])
+    assert messages[1]["table"]["pot"] == 15
+
+
+def a_turn(legal, *replies):
+    """Asks a HumanAgent for a move, with replies arriving once it has said it's your turn.
+    Returns the move and what it answered each reply with."""
+    answers = []
+    human = HumanAgent(lambda told: answers.extend(human.receive(reply) for reply in replies))
+    view = SimpleNamespace(legal=SimpleNamespace(**legal, can_call=legal["to_call"] > 0))
+    return human(view), answers
+
+
+FACING_A_BET = {"can_check": False, "to_call": 4}
+NOTHING_TO_CALL = {"can_check": True, "to_call": 0}
+
+
+@pytest.mark.parametrize("legal, action", [
+    (FACING_A_BET, "fold"), (FACING_A_BET, "call"),
+    (NOTHING_TO_CALL, "fold"), (NOTHING_TO_CALL, "check"),
+])
+def test_a_legal_move_goes_to_the_match(legal, action):
+    assert a_turn(legal, act(action)) == ((Action(action), 0), [None])
+
+
+@pytest.mark.parametrize("legal, action, problem", [
+    (FACING_A_BET, "check", "you can't check when it's 4 to call"),
+    (NOTHING_TO_CALL, "call", "there's nothing to call, so check instead"),
+])
+def test_an_illegal_move_gets_an_error_and_it_keeps_waiting(legal, action, problem):
+    move, answers = a_turn(legal, act(action), act(action), act("fold"))
+    assert (move, answers) == ((Action.FOLD, 0), [problem, problem, None])
+
+
+@pytest.mark.parametrize("text, problem", [
+    ("not json", "Invalid JSON"),
+    ('{"type": "act", "action": "raise", "amount": 40}',
+     "action: Input should be 'fold', 'check' or 'call'; amount"),
+    ('{"type": "act"}', "action: Field required"),
+    ('{"type": "start"}', "type: Input should be 'act'"),
+    ('{"type": "act", "action": "Call"}', "action"),
+    ('{"type": "act", "action": "call", "seed": 7}', "seed: Extra inputs"),
+])
+def test_a_message_that_is_not_a_move_gets_an_error(text, problem):
+    move, answers = a_turn(FACING_A_BET, text, act("call"))
+    assert move == (Action.CALL, 0)
+    assert problem in answers[0]
+    assert answers[1] is None
+
+
+def test_a_move_when_it_is_not_your_turn_gets_an_error():
+    human = HumanAgent(lambda legal: None)
+    assert human.receive(act("fold")) == "it isn't your turn"
+    # Only one move counts for each turn, so a second click can't carry over to the next.
+    assert a_turn(FACING_A_BET, act("call"), act("call"))[1] == [None, "it isn't your turn"]
+
+
+def test_leaving_ends_the_wait_for_a_move():
+    human = HumanAgent(lambda legal: threading.Timer(0.1, human.leave).start())
+    with pytest.raises(PlayerLeft):
+        human(SimpleNamespace(legal=SimpleNamespace(**FACING_A_BET, can_call=True)))
+
+
+def test_once_left_the_next_turn_ends_the_game():
+    human = HumanAgent(lambda legal: None)
+    human.leave()
+    with pytest.raises(PlayerLeft):
+        human(SimpleNamespace(legal=SimpleNamespace(**FACING_A_BET, can_call=True)))
+
+
+@pytest.fixture
+def address(caplog):
+    """The address of /ws/play on a real server. Any error the server logs fails the test."""
+    app = create_app(Path("no-web-app"))
+    with caplog.at_level(logging.ERROR), serving(app, "/ws/play") as found:
+        yield found
+    assert "Exception" not in caplog.text
+
+
+def play_over_a_socket(address, start, choose=caller, first_try=None):
+    """Plays a game over the socket, making each move with choose. When first_try gives a move
+    for a turn, it tries that first. Returns every message apart from errors, and the errors."""
+    messages, errors = [], []
+    with connect(address, proxy=None) as browser:
+        browser.send(json.dumps({"type": "start", **start}))
+        while True:
+            try:
+                message = receive(browser)
+            except ConnectionClosedOK as closed:
+                assert closed.rcvd.code == 1000
+                return messages, errors
+            if message["type"] == "error":
+                errors.append(message["message"])
+                continue
+            messages.append(message)
+            if message["type"] == "your_turn":
+                legal, hand = message["legal"], message["table"]["hand"]
+                if first_try:
+                    browser.send(first_try(legal))
+                browser.send(act(choose(legal, hand)))
+
+
+def test_the_socket_plays_a_game_and_closes_normally(address):
+    start = {"opponents": ["tuned", "random", "calling"], "chips": 20, "seed": 7}
+    messages, errors = play_over_a_socket(address, start, every_third_hand_folds)
+    assert errors == []
+    assert messages[-1]["type"] == "match_over"
+    assert messages == play(every_third_hand_folds, **start)
+
+
+def test_an_illegal_move_gets_an_error_without_ending_the_game(address):
+    def illegal(legal):
+        return act("call" if legal["can_check"] else "check")
+    messages, errors = play_over_a_socket(address, SHORT_GAME, caller, illegal)
+    turns = [message["legal"] for message in messages if message["type"] == "your_turn"]
+    assert errors == ["there's nothing to call, so check instead" if legal["can_check"]
+                      else f"you can't check when it's {legal['to_call']} to call"
+                      for legal in turns]
+    assert {legal["can_check"] for legal in turns} == {True, False}
+    assert messages == play(caller, **SHORT_GAME)
+
+
+def test_a_binary_frame_gets_an_error_without_ending_the_game(address):
+    messages, errors = play_over_a_socket(address, SHORT_GAME, caller, lambda legal: b"call")
+    turns = [message for message in messages if message["type"] == "your_turn"]
+    assert errors == [NOT_TEXT] * len(turns)
+    assert len(turns) > 1
+    assert messages == play(caller, **SHORT_GAME)
+
+
+def test_a_message_that_is_not_a_move_gets_an_error_without_ending_the_game(address):
+    messages, errors = play_over_a_socket(address, SHORT_GAME, caller, lambda legal: "not json")
+    assert errors and all("Invalid JSON" in error for error in errors)
+    assert messages == play(caller, **SHORT_GAME)
+
+
+@pytest.mark.parametrize("text, problem", [
+    (b'{"type": "start"}', NOT_TEXT),
+    ('{"type": "start", "opponents": []}', "opponents"),
+    (json.dumps({"type": "start", "opponents": ["random"] * 8}), "opponents"),
+    ('{"type": "start", "opponents": ["wizard"]}',
+     "opponents: there's no bot called 'wizard', choose from aggressive"),
+    ('{"type": "start", "bots": ["random"]}', "bots: Extra inputs"),
+    ('{"type": "start", "chips": 0}', "chips"),
+    ('{"type": "start", "small_blind": 3, "big_blind": 2}',
+     "small_blind can't be more than big_blind"),
+    ('{"type": "act", "action": "call"}', "type"),
+])
+def test_a_bad_start_gets_an_error_and_a_good_one_still_works(address, text, problem):
+    with connect(address, proxy=None) as browser:
+        browser.send(text)
+        answer = receive(browser)
+        assert answer["type"] == "error"
+        assert problem in answer["message"]
+    messages, _ = play_over_a_socket(address, SHORT_GAME)
+    assert messages[-1]["type"] == "match_over"
+
+
+@pytest.fixture
+def finished(monkeypatch):
+    """Set once a game the server started has stopped, holding how it stopped."""
+    done = threading.Event()
+
+    class Watched(PlayGame):
+        def play(self):
+            try:
+                super().play()
+                done.how = None
+            except Exception as error:
+                done.how = type(error).__name__
+                raise
+            finally:
+                done.set()
+    monkeypatch.setattr("server.app.PlayGame", Watched)
+    return done
+
+
+def until_your_turn(browser):
+    while (message := receive(browser))["type"] != "your_turn":
+        pass
+    return message
+
+
+def test_closing_the_tab_on_your_turn_ends_the_game(address, finished):
+    with connect(address, proxy=None) as browser:
+        browser.send(json.dumps({"type": "start", "seed": 1}))
+        until_your_turn(browser)
+        assert not finished.wait(timeout=0.2)
+    assert finished.wait(timeout=PATIENCE)
+    assert finished.how == "PlayerLeft"
+
+
+def test_closing_the_tab_while_the_bots_play_ends_the_game(address, finished):
+    # Folding every hand lets the bots play on, and deep stacks keep the game going for a while.
+    with connect(address, proxy=None) as browser:
+        browser.send(json.dumps({"type": "start", "chips": 100000, "seed": 1}))
+        browser.send(act(folder(until_your_turn(browser)["legal"], 1)))
+    assert finished.wait(timeout=PATIENCE)
+    assert finished.how in ("PlayerLeft", "WebSocketDisconnect")
+
+
+def test_closing_the_tab_before_starting_is_fine(address, finished):
+    with connect(address, proxy=None) as browser:
+        browser.send("not json")
+        assert receive(browser)["type"] == "error"
+    assert not finished.is_set()
+
+
+def test_the_server_quitting_mid_game_ends_it(caplog, finished):
+    # The browser stays connected until after the server has quit.
+    with caplog.at_level(logging.ERROR), ExitStack() as browser_open:
+        with serving(create_app(Path("no-web-app")), "/ws/play") as address:
+            browser = browser_open.enter_context(connect(address, proxy=None))
+            browser.send(json.dumps({"type": "start", "seed": 1}))
+            until_your_turn(browser)
+        # Quitting waited for the game to stop.
+        assert finished.is_set()
+    assert finished.how == "PlayerLeft"
+    assert "Exception" not in caplog.text
+
+
+def test_games_at_once_stay_separate(address):
+    results = {}
+
+    def play_one(key, choose, seed):
+        results[key] = play_over_a_socket(address, {**SHORT_GAME, "seed": seed}, choose)[0]
+
+    threads = [threading.Thread(target=play_one, args=args)
+               for args in (("calls", caller, 3), ("folds", folder, 3), ("other", caller, 4))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results["calls"] == play(caller, **{**SHORT_GAME, "seed": 3})
+    assert results["folds"] == play(folder, **{**SHORT_GAME, "seed": 3})
+    assert results["other"] == play(caller, **{**SHORT_GAME, "seed": 4})
+
+
+@pytest.fixture
+def games_running(monkeypatch):
+    """How many games the server has started that haven't stopped yet."""
+    running = []
+
+    class Counted(PlayGame):
+        def play(self):
+            running.append(self)
+            try:
+                super().play()
+            finally:
+                running.remove(self)
+    monkeypatch.setattr("server.app.PlayGame", Counted)
+    return running
+
+
+def errors_logged(caplog):
+    # A task whose exception nobody retrieved is only logged once it's collected.
+    gc.collect()
+    return [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+def test_a_move_between_turns_then_closing_the_tab_ends_the_game_quietly(address, caplog,
+                                                                         games_running):
+    # The second move gets "it isn't your turn" as the tab closes, so the server finds the socket
+    # gone while answering it, while the game is sending too. Either can notice first.
+    for seed in range(50):
+        with connect(address, proxy=None) as browser:
+            browser.send(json.dumps({"type": "start", "chips": 100000, "seed": seed}))
+            browser.send(act(folder(until_your_turn(browser)["legal"], 1)))
+            browser.send(act("call"))
+    deadline = time.monotonic() + PATIENCE
+    while games_running and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert games_running == []
+    assert errors_logged(caplog) == []
+
+
+class ClosingSocket:
+    """A socket whose browser sends one message and has gone by the time the answer goes out."""
+
+    def __init__(self, text, gone):
+        self.messages = [{"type": "websocket.receive", "text": text}]
+        self.gone = gone
+
+    async def receive(self):
+        return self.messages.pop(0)
+
+    async def send_json(self, message):
+        raise self.gone
+
+
+@pytest.mark.parametrize("gone", [WebSocketDisconnect(1006), WebSocketDisconnected("closed")])
+def test_the_browser_going_while_its_move_is_answered_just_ends_the_game(gone):
+    # The second way of finding it gone comes once something else already has, like the game.
+    human = HumanAgent(lambda legal: None)
+    asyncio.run(pass_moves(ClosingSocket(act("call"), gone), human))
+    with pytest.raises(PlayerLeft):
+        human(SimpleNamespace(legal=SimpleNamespace(**FACING_A_BET, can_call=True)))
+
+
+def test_a_crash_reading_moves_is_reported_and_ends_the_game(caplog, monkeypatch, finished):
+    def crash(self, text):
+        raise ValueError("crashed reading a move")
+    monkeypatch.setattr(HumanAgent, "receive", crash)
+    with caplog.at_level(logging.ERROR):
+        with serving(create_app(Path("no-web-app")), "/ws/play") as address:
+            with connect(address, proxy=None) as browser:
+                browser.send(json.dumps({"type": "start", "seed": 1}))
+                until_your_turn(browser)
+                browser.send(act("call"))
+                assert finished.wait(timeout=PATIENCE)
+        logged = errors_logged(caplog)
+    # Once, as the server's own error, and not lost in a task nobody looked at.
+    assert logged == ["Exception in ASGI application\n"]
+    assert "crashed reading a move" in caplog.text

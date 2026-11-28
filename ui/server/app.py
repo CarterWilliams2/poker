@@ -1,19 +1,22 @@
 import asyncio
 import random
+from contextlib import suppress
 from pathlib import Path
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.websockets import WebSocketDisconnected
 from server.cards import card_text
 from server.engine import Card, Deck, evaluate, hand_name
-from server.watch import parse_start, play_match
+from server.human import HumanAgent, PlayerLeft, PlayGame, PlaySettings
+from server.watch import WatchSettings, parse, play_match
 
 # Where npm run build puts the web app.
 WEB_DIST = Path(__file__).resolve().parents[1] / "web" / "dist"
 
 # The web app's pages. They aren't files: each one loads index.html, and then web/src/Pages.tsx
 # draws the page for that address.
-PAGES = ["/", "/watch", "/dev/fixtures"]
+PAGES = ["/", "/watch", "/play", "/dev/fixtures"]
 
 # Shown at those addresses until the web app has been built.
 NOT_BUILT_PAGE = """<!doctype html>
@@ -39,13 +42,58 @@ def showdown(hands: list[list[Card]], board: list[Card]):
              "wins": score == best}
             for hand, score in zip(hands, scores)]
 
-async def read_start(socket: WebSocket):
-    """Waits for a good start message, answering anything else with an error."""
+# What a browser hears when it sends a binary frame, since every message is JSON text.
+NOT_TEXT = "send messages as JSON text, not binary"
+
+# What a socket raises once the browser has gone. WebSocketDisconnect comes from the first receive
+# or send to notice, and WebSocketDisconnected from any after that.
+GONE = (WebSocketDisconnect, WebSocketDisconnected)
+
+async def receive_text(socket: WebSocket):
+    """The next message from the browser, or None if it wasn't text. Raises WebSocketDisconnect
+    once the browser has gone."""
+    message = await socket.receive()
+    if message["type"] == "websocket.disconnect":
+        raise WebSocketDisconnect(message.get("code", 1000))
+    return message.get("text")
+
+async def read_start(socket: WebSocket, kind: type[WatchSettings | PlaySettings]):
+    """Waits for a good start message of this kind, answering anything else with an error."""
     while True:
+        text = await receive_text(socket)
         try:
-            return parse_start(await socket.receive_text())
+            if text is None:
+                raise ValueError(NOT_TEXT)
+            return parse(kind, text)
         except ValueError as error:
             await socket.send_json({"type": "error", "message": str(error)})
+
+def sender(socket: WebSocket):
+    """A function that sends text over the socket from another thread, and waits until it's gone.
+
+    Matches play on their own thread, because the engine plays a whole hand at once. Waiting for
+    each message to go out means a browser that falls behind holds the match up, and one that has
+    left raises WebSocketDisconnect, which ends the match.
+    """
+    loop = asyncio.get_running_loop()
+
+    def send(text: str):
+        asyncio.run_coroutine_threadsafe(socket.send_text(text), loop).result()
+    return send
+
+async def pass_moves(socket: WebSocket, human: HumanAgent):
+    """Hands each message from the browser to human, answering the ones it can't take with an
+    error. Once the browser has gone, it tells human so, which ends the game."""
+    try:
+        while True:
+            text = await receive_text(socket)
+            problem = NOT_TEXT if text is None else human.receive(text)
+            if problem is not None:
+                await socket.send_json({"type": "error", "message": problem})
+    except GONE:
+        pass
+    finally:
+        human.leave()
 
 def create_app(web_dist: Path = WEB_DIST):
     """Builds the server: the API, plus the web app from web_dist once it has been built."""
@@ -66,20 +114,37 @@ def create_app(web_dist: Path = WEB_DIST):
     async def watch(socket: WebSocket):
         """Plays a match between bots and streams it. ui/PROTOCOL.md describes the messages."""
         await socket.accept()
-        loop = asyncio.get_running_loop()
-
-        def send(text: str):
-            # The match plays on its own thread, because the engine plays a whole hand at once.
-            # Waiting for each message to go out means a browser that falls behind holds the match
-            # up, and one that has left raises WebSocketDisconnect here, which ends the match.
-            asyncio.run_coroutine_threadsafe(socket.send_text(text), loop).result()
-
         try:
-            settings = await read_start(socket)
-            await asyncio.to_thread(play_match, settings, send)
+            settings = await read_start(socket, WatchSettings)
+            await asyncio.to_thread(play_match, settings, sender(socket))
             await socket.close()
-        except (WebSocketDisconnect, asyncio.CancelledError):
+        except (*GONE, asyncio.CancelledError):
             # The browser left, or the server is quitting while a browser has stopped reading.
+            pass
+
+    @app.websocket("/ws/play")
+    async def play(socket: WebSocket):
+        """Seats you at a table with bots and plays your turns as the browser says.
+        ui/PROTOCOL.md describes the messages."""
+        await socket.accept()
+        try:
+            game = PlayGame(await read_start(socket, PlaySettings), sender(socket))
+            # Moves come in here while the game plays on its own thread and waits for them.
+            moves = asyncio.ensure_future(pass_moves(socket, game.human))
+            try:
+                await asyncio.to_thread(game.play)
+            finally:
+                # However the game ended, nothing is left waiting for a move. Cancelling moves
+                # tells the game the browser has gone, unless it's cancelled before it starts.
+                moves.cancel()
+                game.human.leave()
+                # Waits for moves to stop, so that anything unexpected it raised is raised here
+                # rather than lost.
+                with suppress(asyncio.CancelledError):
+                    await moves
+            await socket.close()
+        except (*GONE, PlayerLeft, asyncio.CancelledError):
+            # The browser left, or the server is quitting.
             pass
 
     # The web app goes last: mounted at /, it would hide every route added after it.

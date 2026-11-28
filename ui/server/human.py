@@ -1,0 +1,115 @@
+import queue
+import random
+import threading
+from typing import Callable, Literal
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from server.engine import MAX_PLAYERS, MIN_PLAYERS, Action, TableView
+from server.watch import MatchReporter, TableSettings, bot_seats, known_bots, parse, pick_seed
+
+# The person playing. Their seat is the first one, which the web app draws at the bottom.
+YOU = "You"
+
+# Who you play against unless the start message says otherwise: the best bot, one that calls
+# everything and so shows its cards often, and one whose moves are anyone's guess.
+OPPONENTS = ["tuned", "calling", "random"]
+
+class PlaySettings(TableSettings):
+    """The start message for playing, which chooses your opponents."""
+    opponents: list[str] = Field(default_factory=lambda: list(OPPONENTS),
+                                 min_length=MIN_PLAYERS - 1, max_length=MAX_PLAYERS - 1)
+
+    @field_validator("opponents")
+    @classmethod
+    def opponents_exist(cls, opponents: list[str]):
+        return known_bots(opponents)
+
+class Move(BaseModel):
+    """An act message, your move when it's your turn."""
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    type: Literal["act"]
+    action: Literal["fold", "check", "call"]
+
+class PlayerLeft(Exception):
+    """The browser went away, so there's nobody to play your seat."""
+
+# Waiting for a move gets this instead once the browser has gone.
+LEFT = object()
+
+class HumanAgent:
+    """Plays a seat for a person in a browser, following the engine's Agent protocol.
+
+    The match calls it on its own thread when it's the person's turn. It tells the browser through
+    on_turn and waits for a move, which the server's event loop hands over with receive. receive
+    checks each move against the view's legal moves first, so the match only ever gets legal ones.
+    """
+
+    def __init__(self, on_turn: Callable):
+        self._on_turn = on_turn
+        self._moves = queue.Queue()
+        # The legal moves while it's the person's turn, and None the rest of the time. receive
+        # runs on another thread, so both read and change it under the lock.
+        self._lock = threading.Lock()
+        self._legal = None
+
+    def __call__(self, view: TableView):
+        # Ready for a move before the browser hears it's its turn, so even a quick one counts.
+        with self._lock:
+            self._legal = view.legal
+        self._on_turn(view.legal)
+        move = self._moves.get()
+        if move is LEFT:
+            raise PlayerLeft
+        return move, 0
+
+    def receive(self, text: str):
+        """Takes a message from the browser, and passes it to the match if it's a move it can make
+        now. Otherwise it says what's wrong, for the browser to hear, and keeps waiting."""
+        try:
+            move = parse(Move, text)
+        except ValueError as error:
+            return str(error)
+        with self._lock:
+            problem = self._problem_with(move.action)
+            if problem is None:
+                self._legal = None
+                self._moves.put(Action(move.action))
+        return problem
+
+    def _problem_with(self, action: str):
+        legal = self._legal
+        if legal is None:
+            return "it isn't your turn"
+        if action == "check" and not legal.can_check:
+            return f"you can't check when it's {legal.to_call} to call"
+        if action == "call" and not legal.can_call:
+            return "there's nothing to call, so check instead"
+        return None
+
+    def leave(self):
+        """Ends the game: the next time the match waits for a move, it raises PlayerLeft."""
+        self._moves.put(LEFT)
+
+class PlayGame:
+    """You at a table with bots, reported as you see it: one JSON message per thing that happens,
+    passed to send, with everyone else's cards face down until a showdown. The game ends when one
+    player has all the chips or you have none.
+
+    play runs the game, and waits on human whenever it's your turn. Without a seed, it picks one,
+    which the first message reports, so any game can be replayed with the same moves.
+    """
+
+    def __init__(self, settings: PlaySettings, send: Callable[[str], None]):
+        seed = pick_seed(settings)
+        # Seeds the bots and then the deck, the way server/watch.py does.
+        rng = random.Random(seed)
+        self.human = HumanAgent(self._your_turn)
+        seats = [(YOU, self.human), *bot_seats(settings.opponents, rng, first_number=2)]
+        self._reporter = MatchReporter(settings, seats, seed, random.Random(rng.random()), send,
+                                       viewer=YOU)
+
+    def _your_turn(self, legal):
+        self._reporter.report_turn(legal)
+
+    def play(self):
+        self._reporter.play()

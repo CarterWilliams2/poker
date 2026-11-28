@@ -199,6 +199,16 @@ code {
   box-shadow: inset 0 0 0 0.1em rgb(255 255 255 / 18%);
 }
 
+/* A card face down: a white border round a criss-cross pattern. */
+.card.back {
+  border: 0.25em solid #fffdf8;
+  box-sizing: border-box;
+  background:
+    repeating-linear-gradient(45deg, rgb(255 255 255 / 16%) 0 0.2em, transparent 0.2em 0.6em),
+    repeating-linear-gradient(-45deg, rgb(255 255 255 / 16%) 0 0.2em, transparent 0.2em 0.6em),
+    #8e2525;
+}
+
 /* A seat's place around the table comes from --across and --down, set in Table.tsx. */
 .seat {
   position: absolute;
@@ -362,13 +372,22 @@ code {
   padding: 1rem;
 }
 
+/* The play page is the same, with a row for your moves below the table: 3.5rem more. */
+.play {
+  box-sizing: border-box;
+  width: min(100%, calc((100vh - 8.5rem) * 16 / 9 + 2rem + 18rem));
+  margin: 0 auto;
+  padding: 1rem;
+}
+
 .watch-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 17rem;
   gap: 1rem;
 }
 
-.watch > header {
+.watch > header,
+.play > header {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -376,13 +395,27 @@ code {
   gap: 0.25rem 1rem;
 }
 
-.watch p {
+.watch p,
+.play p {
   margin: 0;
 }
 
 /* Where the match stands goes next to the title, and the playback controls to the right. */
-.watch > header p {
+.watch > header p,
+.play > header p {
   margin-right: auto;
+}
+
+/* Your moves, under the table. The row keeps its height when there are none, so the table stays
+   put. */
+.your-move {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  min-height: 3rem;
+  padding-top: 0.5rem;
 }
 
 .playback {

@@ -137,13 +137,16 @@ test('bets from one hand are never swept into the next', () => {
   expect(sweptBets(before, { ...SPLIT_POT[14].table, hand: 3 })).toEqual({})
 })
 
-test('every message stays on screen a while, apart from the last', () => {
+test('every message stays on screen a while, apart from the last and your turns', () => {
   for (const messages of Object.values(SAMPLES)) {
     for (const message of messages.slice(0, -1)) {
-      expect(pauseAfter(message)).toBeGreaterThanOrEqual(500)
+      // Your turn stays on screen until you move, and then your move should show straight away.
+      expect(pauseAfter(message)).toBeGreaterThanOrEqual(message.type === 'your_turn' ? 0 : 500)
     }
   }
   expect(pauseAfter(HEADS_UP[HEADS_UP.length - 1])).toBe(0)
+  const turn = SAMPLES['../../fixtures/playing.json'].find(({ type }) => type === 'your_turn')!
+  expect(pauseAfter(turn)).toBe(0)
 })
 
 test('there is more to take in at a showdown than after an action', () => {

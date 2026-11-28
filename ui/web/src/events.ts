@@ -11,6 +11,8 @@ const PAUSES: Record<TableMessage['type'], number> = {
   pot: 1800,
   busted: 1500,
   match_over: 0,
+  // Nothing more comes until you've moved, and then your move shows straight away.
+  your_turn: 0,
 }
 
 export const pauseAfter = (message: TableMessage) => PAUSES[message.type]

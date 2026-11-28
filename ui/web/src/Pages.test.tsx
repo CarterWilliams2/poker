@@ -6,6 +6,7 @@ import Pages from './Pages.tsx'
 // for here, and the real watch page would connect to a server. Each has tests of its own.
 vi.mock('./Fixtures.tsx', () => ({ default: () => <h1>Sample states</h1> }))
 vi.mock('./Watch.tsx', () => ({ default: () => <h1>Watch</h1> }))
+vi.mock('./Play.tsx', () => ({ default: () => <h1>Play</h1> }))
 
 afterEach(() => {
   cleanup()
@@ -27,6 +28,16 @@ test.each(['/watch', '/watch/'])('the watch page is at %s, and deals nothing', (
   render(<Pages />)
   expect(screen.getByRole('heading', { name: 'Watch' })).toBeTruthy()
   expect(screen.queryByText('Deal again')).toBeNull()
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+test.each(['/play', '/play/'])('the play page is at %s, and deals nothing', (address) => {
+  const fetch = vi.fn()
+  vi.stubGlobal('fetch', fetch)
+  history.pushState({}, '', address)
+  render(<Pages />)
+  expect(screen.getByRole('heading', { name: 'Play' })).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: 'Watch' })).toBeNull()
   expect(fetch).not.toHaveBeenCalled()
 })
 
