@@ -5,3 +5,4 @@ main.py
 .coverage
 .vscode/
 PR_HISTORY.md
+.claude/worktrees/

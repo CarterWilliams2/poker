@@ -28,7 +28,9 @@ UI work follows the rules in `ui/CLAUDE.md` as well as these, once that file exi
 
 ## Working in parallel
 
-- Give each session its own git worktree and branch, made from `main`, e.g. `git worktree add ../poker-<task> -b <task> origin/main`. Sessions sharing one folder switch branches under each other.
+- Give each session its own git worktree and branch, made from `main`, inside this repo's `.claude/worktrees/` folder, e.g. `git worktree add .claude/worktrees/<task> -b <task> origin/main` from the main checkout. Sessions sharing one folder switch branches under each other.
+- Never put worktrees next to the repo (`../poker-<task>`); they fill up the parent folder. `.gitignore` leaves `.claude/worktrees/` out, and the engine's `testpaths` and coverage don't look inside it.
+- Remove a worktree with `git worktree remove .claude/worktrees/<task>` once its PR merges.
 - Check `git status` and the current branch before committing; another session may have changed them.
 
 ## Engine conventions
