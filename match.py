@@ -1,7 +1,8 @@
 import random
+from dataclasses import dataclass
 from typing import Callable
 from agent import Agent
-from game import Game, Action
+from game import Game, Action, GameEvent
 from player import Player
 from table_view import HandResult, TableView
 
@@ -11,18 +12,46 @@ MAX_PLAYERS = 8
 class IllegalActionError(Exception):
     """An agent returned an action the rules don't allow. The game would otherwise ask it forever."""
 
+@dataclass(frozen=True)
+class PlayerBusted:
+    """An event: a player ran out of chips and finished in place, where 1 is the winner. It comes
+    after the hand's last PotAwarded, and when several bust in one hand, worst place first."""
+    name: str
+    place: int
+
+@dataclass(frozen=True)
+class Standing:
+    name: str
+    chips: int
+
+@dataclass(frozen=True)
+class MatchOver:
+    """An event: Match.run finished, because one player has all the chips or max_hands ran
+    out. standings is everyone from first to last, as Match.standings gives them."""
+    hands_played: int
+    standings: tuple[Standing, ...]
+
+MatchEvent = GameEvent | PlayerBusted | MatchOver
+
 class Match:
     """Seats 2 to 8 agents at one table and plays hands until one player has all the chips.
 
     Every seat is driven by an agent, so the same match works for random bots now and AI
     agents later. on_action is called after each decision with (player, action, amount, game).
     rng shuffles the deck; pass a seeded one for repeatable deals.
+
+    on_event, if given, is called with every event as it happens: the game's events for each
+    hand (see Game), then a PlayerBusted for each player who ran out, and a MatchOver when run
+    finishes. Events carry every player's hole cards, folded players' included, so whatever
+    shows them to a player must hide the cards that player shouldn't see. If on_event raises,
+    the match stops there, part way through updating its state, so don't keep using it.
     """
 
     def __init__(self, seats: list[tuple[str, Agent]], starting_chips: int,
                  small_blind: int, big_blind: int,
                  on_action: Callable[[Player, Action, int, Game], None] | None = None,
-                 rng: random.Random | None = None):
+                 rng: random.Random | None = None,
+                 on_event: Callable[[MatchEvent], None] | None = None):
         if not MIN_PLAYERS <= len(seats) <= MAX_PLAYERS:
             raise ValueError(f"A match needs {MIN_PLAYERS} to {MAX_PLAYERS} players, got {len(seats)}.")
         names = [name for name, _ in seats]
@@ -31,7 +60,8 @@ class Match:
         self.players = [Player(name, starting_chips) for name in names]
         self._agents = {player: agent for player, (_, agent) in zip(self.players, seats)}
         self._on_action = on_action
-        self.game = Game(self.players, small_blind, big_blind, self._decide, rng)
+        self._on_event = on_event
+        self.game = Game(self.players, small_blind, big_blind, self._decide, rng, on_event)
         self.hands_played = 0
         # Busted players, in the order they ran out of chips.
         self.eliminated: list[Player] = []
@@ -62,6 +92,10 @@ class Match:
         # Whoever started the hand with more chips places higher, so goes out later.
         busted.sort(key=lambda p: p.committed_this_hand)
         self.eliminated.extend(busted)
+        if self._on_event is not None:
+            for player in busted:
+                place = len(self.players) - self.eliminated.index(player)
+                self._on_event(PlayerBusted(player.name, place))
         return results
 
     def run(self, max_hands: int | None = None,
@@ -71,7 +105,11 @@ class Match:
             results = self.play_hand()
             if on_hand:
                 on_hand(self.hands_played, results)
-        return self.standings()
+        standings = self.standings()
+        if self._on_event is not None:
+            self._on_event(MatchOver(self.hands_played,
+                                     tuple(Standing(p.name, p.chips) for p in standings)))
+        return standings
 
     def standings(self):
         """Players still in, from most chips to fewest, then busted players, last out first."""
