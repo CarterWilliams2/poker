@@ -2,7 +2,7 @@ import random
 from itertools import combinations
 import pytest
 from card import Card
-from hand_evaluator import HandRank, VALUE_RANKS, evaluate, hand_name, score_five
+from hand_evaluator import HandRank, VALUE_RANKS, best_five, evaluate, hand_name, score_five
 from conftest import cards
 
 
@@ -68,6 +68,80 @@ def test_evaluate_matches_scoring_every_five_card_combination():
         hand = rng.sample(pool, rng.randint(5, min(7, len(pool))))
         best = max(score_five(list(combo)) for combo in combinations(hand, 5))
         assert evaluate(hand) == best
+
+
+def names(hand: list[Card]) -> str:
+    """The reverse of cards(): "AH KS 10D"."""
+    return " ".join(card.value + card.suit for card in hand)
+
+
+@pytest.mark.parametrize("hand, expected", [
+    # The wheel, and a 6-high straight beating it by leaving the ace out.
+    ("KC AH 2D 3C 4S 5H 9D", "AH 2D 3C 4S 5H"),
+    ("AH 2D 3C 4S 5H 6D KC", "2D 3C 4S 5H 6D"),
+    ("AD 2D 3D 4D 5D 6D KC", "2D 3D 4D 5D 6D"),
+    # The board plays: neither hole card (listed first) beats it.
+    ("2C 3D AS KS QS JS 10S", "AS KS QS JS 10S"),
+    ("2C 3D 9H 8C 7D 6S 5H", "9H 8C 7D 6S 5H"),
+    # Six and seven cards of one suit keep the top five.
+    ("2H 9H KH 4H JH 7H AC", "9H KH 4H JH 7H"),
+    ("2H 9H KH 4H JH 7H 3H", "9H KH 4H JH 7H"),
+    # Two sets: the higher set and two of the lower one, the first two listed.
+    ("4S 7C 4C 7D 4D 7H AC", "4S 7C 4C 7D 7H"),
+    # Quads take the best kicker, even out of a pair.
+    ("2C 9C KD 9D 9H 9S KC", "9C KD 9D 9H 9S"),
+    ("9C 9D 9H 9S 2C 3D 4H", "9C 9D 9H 9S 4H"),
+])
+def test_best_five(hand, expected):
+    assert names(best_five(cards(hand))) == expected
+
+
+@pytest.mark.parametrize("hand, expected", [
+    # A hole card that ties a board card is the one shown, wherever it's listed.
+    ("9C 2D 9H 8C 7D 6S 5H", "9C 8C 7D 6S 5H"),
+    ("2D 9C 9H 8C 7D 6S 5H", "9C 8C 7D 6S 5H"),
+    # Listing the board first shows the board instead.
+    ("9H 8C 7D 6S 5H 9C 2D", "9H 8C 7D 6S 5H"),
+    # Either ace can be the kicker for the quads: the first one listed plays.
+    ("AC AD 3H 3S 3C 3D 2H", "AC 3H 3S 3C 3D"),
+])
+def test_best_five_breaks_ties_by_list_order(hand, expected):
+    assert names(best_five(cards(hand))) == expected
+
+
+def test_best_five_returns_the_callers_cards_and_leaves_the_list_alone():
+    hand = cards("AH KH QH JH 10H 2C 3D")
+    before = list(hand)
+    best = best_five(hand)
+    assert all(any(card is mine for mine in hand) for card in best)
+    assert hand == before
+
+
+def test_best_five_of_exactly_five_is_all_of_them():
+    hand = cards("7C 2D QH 4S 9C")
+    assert best_five(hand) == hand
+
+
+def test_best_five_needs_five_cards():
+    with pytest.raises(ValueError, match="at least five cards, got 4"):
+        best_five(cards("AH KH QH JH"))
+
+
+def test_best_five_scores_the_same_as_evaluate():
+    # The same draw as above, so rare hands come up often.
+    rng = random.Random(1)
+    for _ in range(3000):
+        ranks = rng.sample(list(VALUE_RANKS), rng.randint(2, 13))
+        suits = rng.sample("HDCS", rng.randint(1, 4))
+        pool = [Card(value, suit) for value in ranks for suit in suits]
+        if len(pool) < 5:
+            continue
+        hand = rng.sample(pool, rng.randint(5, min(7, len(pool))))
+        best = best_five(hand)
+        assert len(best) == 5
+        assert len({id(card) for card in best}) == 5
+        assert all(any(card is mine for mine in hand) for card in best)
+        assert score_five(best) == evaluate(hand)
 
 
 @pytest.mark.parametrize("rank, name", [
