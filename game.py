@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
 from player import Player
+from card import Card
 from deck import Deck
 from hand_evaluator import evaluate
 
@@ -47,10 +48,96 @@ class Payout:
         """Whether the whole pot is a bet coming back to its owner, with nothing won."""
         return self.uncalled == self.amount
 
+# Events. A Game or Match given an on_event callable calls it with one of these each time
+# something happens, in the order it happens. They carry everything, every player's hole cards
+# included, so a consumer showing them to a player must hide what that player shouldn't see:
+# nothing here filters them. Players are named rather than passed as Player objects, so an event
+# stays as it was when it happened. Without on_event, none of them are made.
+
+@dataclass(frozen=True)
+class SeatStart:
+    """One player dealt into a hand, with their stack before the blinds and their hole cards."""
+    name: str
+    chips: int
+    cards: tuple[Card, ...]
+
+@dataclass(frozen=True)
+class HandStarted:
+    """The cards are dealt, and the blinds are about to be reported by BlindsPosted. hand counts
+    from 1. seats is everyone dealt in, starting from the button. With two players, the button
+    is also the small blind."""
+    hand: int
+    button: str
+    small_blind: str
+    big_blind: str
+    seats: tuple[SeatStart, ...]
+
+@dataclass(frozen=True)
+class BlindsPosted:
+    """The chips each blind put in, which are less than the blind when a player is short."""
+    small_blind: str
+    small_amount: int
+    big_blind: str
+    big_amount: int
+
+@dataclass(frozen=True)
+class ActionTaken:
+    """A player decided, as in Game.history. amount is the player's total bet this round after a
+    call or raise, and 0 for a check or fold."""
+    name: str
+    street: Street
+    action: Action
+    amount: int
+
+@dataclass(frozen=True)
+class StreetDealt:
+    """A betting round ended and the next street was dealt, clearing the bets into the pot.
+    cards are the new ones and board is every card dealt so far. Once all but one of the players
+    are all-in, the streets left come one after another with no actions between them."""
+    street: Street
+    cards: tuple[Card, ...]
+    board: tuple[Card, ...]
+
+@dataclass(frozen=True)
+class ShownHand:
+    name: str
+    cards: tuple[Card, ...]
+
+@dataclass(frozen=True)
+class Showdown:
+    """Two or more players were still in after the river. hands is each of them, starting from
+    the button. There's no showdown when everyone else folded."""
+    hands: tuple[ShownHand, ...]
+
+@dataclass(frozen=True)
+class PotAwarded:
+    """One pot paid out, with the same details as the Payout in Game.payouts, by name. shares
+    is the chips each winner got, in the same order as winners, so the first winner's share
+    includes any odd chips."""
+    amount: int
+    eligible: tuple[str, ...]
+    winners: tuple[str, ...]
+    uncalled: int
+    shares: tuple[int, ...]
+
+    @property
+    def is_uncalled_bet(self):
+        """Whether the whole pot is a bet coming back to its owner, with nothing won."""
+        return self.uncalled == self.amount
+
+GameEvent = HandStarted | BlindsPosted | ActionTaken | StreetDealt | Showdown | PotAwarded
+
 class Game:
     def __init__(self, players: list[Player], small_blind: int, big_blind: int,
                  get_action: Callable[[Player, "Game"], tuple[Action, int]],
-                 rng: random.Random | None = None):
+                 rng: random.Random | None = None,
+                 on_event: Callable[[GameEvent], None] | None = None):
+        """on_event, if given, is called with each event of every hand as it happens: HandStarted,
+        BlindsPosted, then ActionTaken and StreetDealt as the betting goes, Showdown if two or
+        more players are still in at the end, and a PotAwarded for each pot. It gets only the
+        event, never the game, so it can't change how the hand goes. If it raises, the hand
+        stops there. Events hold every player's hole cards, so hide what a player shouldn't
+        see before showing them one."""
         self._players = players
         # Shuffles the deck. Pass a seeded one for repeatable deals.
         self._deck = Deck(rng)
@@ -71,6 +158,8 @@ class Game:
         # is the player's total bet this round after a call or raise, and 0 for a check or fold.
         self._history: list[tuple[Player, Street, Action, int]] = []
         self._payouts: list[Payout] = []
+        self._on_event = on_event
+        self._hands_started = 0
 
     @property
     def community_cards(self):
@@ -129,6 +218,10 @@ class Game:
                 break
             self._street = street
             deal()
+            if self._on_event is not None:
+                new = 3 if street == Street.FLOP else 1
+                self._on_event(StreetDealt(street, tuple(self._community_cards[-new:]),
+                                           tuple(self._community_cards)))
             self._start_betting_street()
             self._run_betting_round(1 % len(self._seated))
         self._street = Street.SHOWDOWN
@@ -149,6 +242,20 @@ class Game:
             player.start_new_hand()
         self._post_blinds()
         self.deal_to_all_players()
+        self._hands_started += 1
+        if self._on_event is not None:
+            self._report_hand_start()
+
+    def _report_hand_start(self):
+        small = self._seated[self._small_blind_index()]
+        big = self._seated[self._small_blind_index() + 1]
+        # Only the blinds have put chips in, so a stack before them is chips plus what went in.
+        seats = tuple(SeatStart(p.name, p.chips + p.committed_this_hand, tuple(p.hand))
+                      for p in self._seated)
+        self._on_event(HandStarted(self._hands_started, self._seated[0].name, small.name,
+                                   big.name, seats))
+        self._on_event(BlindsPosted(small.name, small.committed_this_hand, big.name,
+                                    big.committed_this_hand))
 
     def _move_button(self):
         count = len(self._players)
@@ -232,6 +339,8 @@ class Game:
         self._bet_after_acting[player] = self._current_bet
         total = player.committed_this_round if action in (Action.CALL, Action.RAISE) else 0
         self._history.append((player, self._street, action, total))
+        if self._on_event is not None:
+            self._on_event(ActionTaken(player.name, self._street, action, total))
         return raised
 
     def _build_pots(self, in_hand: list[Player]):
@@ -256,6 +365,9 @@ class Game:
         scores = {}
         if len(in_hand) > 1:
             scores = {p: evaluate(p.hand + self._community_cards) for p in in_hand}
+            if self._on_event is not None:
+                self._on_event(Showdown(tuple(ShownHand(p.name, tuple(p.hand))
+                                              for p in self._seated if not p.folded)))
 
         results = []
         pots = self._build_pots(in_hand)
@@ -271,8 +383,13 @@ class Game:
             winners[0].collect(remainder)
             results.append((amount, winners))
             # The uncalled chips sit at the top of the biggest bet, so in the last pot.
-            self._payouts.append(Payout(amount, tuple(eligible), tuple(winners),
-                                        uncalled if index == len(pots) - 1 else 0))
+            payout = Payout(amount, tuple(eligible), tuple(winners),
+                            uncalled if index == len(pots) - 1 else 0)
+            self._payouts.append(payout)
+            if self._on_event is not None:
+                shares = (share + remainder,) + (share,) * (len(winners) - 1)
+                self._on_event(PotAwarded(amount, tuple(p.name for p in eligible),
+                                          tuple(p.name for p in winners), payout.uncalled, shares))
         self._pot = 0
         return results
 
