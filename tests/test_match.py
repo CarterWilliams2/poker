@@ -183,3 +183,30 @@ def test_hand_over_lists_a_split_pots_winners_with_the_odd_chip_first():
     result = agents[0].results[0]
     assert result.pots == (PotResult(5, ("C", "A")),)
     assert result.won == {"A": 0, "B": -1, "C": 1}
+
+
+@pytest.mark.parametrize("count", [2, 3, 8])
+def test_game_payouts_match_the_pots_each_hand_reports(count):
+    # Random bots, so plenty of side pots, splits and folds over a whole match.
+    match = Match(random_seats(count, seed=count), 100, 1, 2, rng=random.Random(count))
+    checked = []
+
+    def after_hand(number, pots):
+        payouts = match.game.payouts
+        assert [(p.amount, list(p.winners)) for p in payouts] == pots
+        for payout in payouts:
+            assert set(payout.winners) <= set(payout.eligible)
+            assert all(not p.folded for p in payout.eligible)
+            assert 0 <= payout.uncalled <= payout.amount
+        # Only the last pot can hold an uncalled bet, and only when one player reached it.
+        assert all(p.uncalled == 0 for p in payouts[:-1])
+        last = payouts[-1]
+        if last.uncalled:
+            # It's how far the one player who reached the last pot put in past everyone else.
+            (owner,) = last.eligible
+            others = [p.committed_this_hand for p in match.game.seated if p is not owner]
+            assert last.uncalled == owner.committed_this_hand - max(others)
+        checked.append(last.uncalled > 0)
+
+    match.run(on_hand=after_hand)
+    assert any(checked) and not all(checked)

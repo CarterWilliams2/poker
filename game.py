@@ -1,4 +1,5 @@
 import random
+from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
 from player import Player
@@ -17,6 +18,31 @@ class Action(Enum):
     CHECK = "check"
     CALL = "call"
     RAISE = "raise"
+
+@dataclass(frozen=True)
+class Payout:
+    """One pot paid out at the end of a hand, with more detail than the (amount, winners) pairs
+    play_hand returns.
+
+    eligible is everyone still in the hand who put in enough to win this pot, and winners is
+    the ones who did. Both run from the first player left of the button, and when the pot splits
+    unevenly, the first winner gets the odd chips.
+
+    uncalled is how many of the pot's chips are its winner's own bet that nobody else matched,
+    which go back to them rather than being won. A side pot only one player could reach, such as
+    the part of an all-in that covers everyone else, is all uncalled. When the last player still
+    able to call folds instead, the part of the bet they faced is uncalled too, in a pot that
+    can also hold chips the bettor won, so is_uncalled_bet is False there.
+    """
+    amount: int
+    eligible: tuple[Player, ...]
+    winners: tuple[Player, ...]
+    uncalled: int
+
+    @property
+    def is_uncalled_bet(self):
+        """Whether the whole pot is a bet coming back to its owner, with nothing won."""
+        return self.uncalled == self.amount
 
 class Game:
     def __init__(self, players: list[Player], small_blind: int, big_blind: int,
@@ -41,6 +67,7 @@ class Game:
         # Every decision made this hand, in order, as (player, street, action, amount). The amount
         # is the player's total bet this round after a call or raise, and 0 for a check or fold.
         self._history: list[tuple[Player, Street, Action, int]] = []
+        self._payouts: list[Payout] = []
 
     @property
     def community_cards(self):
@@ -79,6 +106,12 @@ class Game:
     def history(self):
         return list(self._history)
 
+    @property
+    def payouts(self):
+        """The pots the hand paid out, as Payouts in the same order as play_hand returned them.
+        Empty until the hand ends, and kept until the next one starts."""
+        return list(self._payouts)
+
     def get_player_count(self):
         return len(self._players)
 
@@ -108,6 +141,7 @@ class Game:
         self._pot = 0
         self._street = Street.PREFLOP
         self._history = []
+        self._payouts = []
         for player in self._players:
             player.start_new_hand()
         self._post_blinds()
@@ -221,7 +255,9 @@ class Game:
             scores = {p: evaluate(p.hand + self._community_cards) for p in in_hand}
 
         results = []
-        for amount, eligible in self._build_pots(in_hand):
+        pots = self._build_pots(in_hand)
+        uncalled = self._uncalled_bet(in_hand)
+        for index, (amount, eligible) in enumerate(pots):
             winners = eligible
             if len(eligible) > 1:
                 best = max(scores[p] for p in eligible)
@@ -231,8 +267,17 @@ class Game:
                 player.collect(share)
             winners[0].collect(remainder)
             results.append((amount, winners))
+            # The uncalled chips sit at the top of the biggest bet, so in the last pot.
+            self._payouts.append(Payout(amount, tuple(eligible), tuple(winners),
+                                        uncalled if index == len(pots) - 1 else 0))
         self._pot = 0
         return results
+
+    def _uncalled_bet(self, in_hand: list[Player]):
+        """How far the biggest bet still in the hand went past what anyone else put in."""
+        top = max(in_hand, key=lambda p: p.committed_this_hand)
+        others = max(p.committed_this_hand for p in self._seated if p is not top)
+        return max(0, top.committed_this_hand - others)
 
     def shuffle_deck(self):
         self._deck.shuffle_deck()
