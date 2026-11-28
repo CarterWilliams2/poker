@@ -136,7 +136,7 @@ class Game:
         BlindsPosted, then ActionTaken and StreetDealt as the betting goes, Showdown if two or
         more players are still in at the end, and a PotAwarded for each pot. It gets only the
         event, never the game, so it can't change how the hand goes. If it raises, the hand
-        stops there. Events hold every player's hole cards, so hide what a player shouldn't
+        stops there, half finished, so don't keep using the game. Events hold every player's hole cards, so hide what a player shouldn't
         see before showing them one."""
         self._players = players
         # Shuffles the deck. Pass a seeded one for repeatable deals.

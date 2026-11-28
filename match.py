@@ -44,7 +44,7 @@ class Match:
     hand (see Game), then a PlayerBusted for each player who ran out, and a MatchOver when run
     finishes. Events carry every player's hole cards, folded players' included, so whatever
     shows them to a player must hide the cards that player shouldn't see. If on_event raises,
-    the match stops there.
+    the match stops there, part way through updating its state, so don't keep using it.
     """
 
     def __init__(self, seats: list[tuple[str, Agent]], starting_chips: int,
