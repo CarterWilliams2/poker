@@ -4,6 +4,7 @@ import statistics
 from dataclasses import dataclass, field
 from typing import Callable
 from agent import Agent
+from hand_history import HandHistoryWriter
 from match import Match
 
 @dataclass
@@ -42,11 +43,14 @@ class Simulation:
     The seating order rotates every game so no agent always starts on the button. A game
     stopped by max_hands is won by the chip leader, or is a draw if the lead is tied. rng
     shuffles every deck; pass a seeded one for repeatable results.
+
+    history, if given, saves every game to it: a match line, its hands, and a match_over line,
+    one game after another in the order they're played (see hand_history).
     """
 
     def __init__(self, seats: list[tuple[str, Agent]], starting_chips: int,
                  small_blind: int, big_blind: int, max_hands: int | None = None,
-                 rng: random.Random | None = None):
+                 rng: random.Random | None = None, history: HandHistoryWriter | None = None):
         # Building one match up front checks the seats the same way every game will.
         Match(seats, starting_chips, small_blind, big_blind)
         self._seats = seats
@@ -55,14 +59,18 @@ class Simulation:
         self._big_blind = big_blind
         self._max_hands = max_hands
         self._rng = rng or random.Random()
+        self._history = history
 
     def run(self, games: int, on_game: Callable[[int, Match], None] | None = None):
         results = SimulationResults({name: AgentRecord() for name, _ in self._seats})
         for number in range(games):
             shift = number % len(self._seats)
             seats = self._seats[shift:] + self._seats[:shift]
+            if self._history is not None:
+                self._history.start_match([name for name, _ in seats], self._starting_chips,
+                                          self._small_blind, self._big_blind, self._max_hands)
             match = Match(seats, self._starting_chips, self._small_blind, self._big_blind,
-                          rng=self._rng)
+                          rng=self._rng, on_event=self._history)
             standings = match.run(self._max_hands)
             results.games += 1
             results.hands += match.hands_played
@@ -111,11 +119,16 @@ class CashSimulation:
     With duplicate on, each deal is replayed once per seat, rotating the agents so every agent
     gets every seat's cards and position. Good and bad cards then cancel out, and what's left
     is mostly skill. Without it, each deal is played once and the seating rotates between deals.
+
+    history, if given, saves every hand to it as a match of its own: a match line with info
+    {"deal": n}, so the replays of one deal can be matched up, then a hand line and a busted
+    line for anyone who lost their stack. There's no match_over line, since the match is only
+    played for one hand (see hand_history).
     """
 
     def __init__(self, seats: list[tuple[str, Agent]], starting_chips: int,
                  small_blind: int, big_blind: int, duplicate: bool = True,
-                 rng: random.Random | None = None):
+                 rng: random.Random | None = None, history: HandHistoryWriter | None = None):
         # Checks the seats the same way every hand will.
         Match(seats, starting_chips, small_blind, big_blind)
         self._seats = seats
@@ -124,6 +137,7 @@ class CashSimulation:
         self._big_blind = big_blind
         self._duplicate = duplicate
         self._rng = rng or random.Random()
+        self._history = history
 
     def run(self, deals: int, on_deal: Callable[[int], None] | None = None):
         results = CashResults({name: ChipRecord() for name, _ in self._seats})
@@ -135,8 +149,12 @@ class CashSimulation:
             won = {name: 0 for name, _ in self._seats}
             for shift in shifts:
                 seats = self._seats[shift:] + self._seats[:shift]
+                if self._history is not None:
+                    self._history.start_match([name for name, _ in seats], self._starting_chips,
+                                              self._small_blind, self._big_blind, max_hands=1,
+                                              info={"deal": number + 1})
                 match = Match(seats, self._starting_chips, self._small_blind, self._big_blind,
-                              rng=random.Random(seed))
+                              rng=random.Random(seed), on_event=self._history)
                 match.play_hand()
                 results.hands += 1
                 for player in match.players:

@@ -1,7 +1,9 @@
 import argparse
 import random
+from contextlib import nullcontext
 # The UI imports AGENTS from this module, so keep it importable from here.
 from agents import AGENTS
+from hand_history import HandHistoryWriter
 from match import MIN_PLAYERS, MAX_PLAYERS
 from simulation import CashSimulation, Simulation
 
@@ -24,6 +26,8 @@ def main():
     parser.add_argument("--max-hands", type=int, default=1000,
                         help="hands before a game goes to the chip leader (default 1000)")
     parser.add_argument("--seed", type=int, default=None, help="seed for repeatable results")
+    parser.add_argument("--history", metavar="FILE",
+                        help="save every hand to FILE as JSON lines (format in hand_history.py)")
     args = parser.parse_args()
 
     kinds = args.agents or ["random"] * args.players
@@ -38,18 +42,24 @@ def main():
     seats = [(f"{kind.capitalize()} {i + 1}", AGENTS[kind](random.Random(rng.random())))
              for i, kind in enumerate(kinds)]
     deck_rng = random.Random(rng.random())
-    if args.hands is not None:
-        measure_chips(seats, args, deck_rng)
-    else:
-        count_wins(seats, args, deck_rng)
+    history_file = (open(args.history, "w", encoding="utf-8", newline="\n") if args.history
+                    else nullcontext())
+    with history_file as file:
+        history = HandHistoryWriter(file) if args.history else None
+        if args.hands is not None:
+            measure_chips(seats, args, deck_rng, history)
+        else:
+            count_wins(seats, args, deck_rng, history)
+    if args.history:
+        print(f"Hand histories saved to {args.history}")
 
-def count_wins(seats, args, rng):
+def count_wins(seats, args, rng, history):
     def on_game(number, match):
         if number % max(1, args.games // 10) == 0 or number == args.games:
             print(f"  {number}/{args.games} games played", flush=True)
 
     simulation = Simulation(seats, args.chips, small_blind=1, big_blind=2,
-                            max_hands=args.max_hands, rng=rng)
+                            max_hands=args.max_hands, rng=rng, history=history)
     results = simulation.run(args.games, on_game)
 
     print(f"\n{results.games} games, {results.hands} hands, {results.draws} draws\n")
@@ -58,13 +68,13 @@ def count_wins(seats, args, rng):
     for name, record in results.ranked():
         print(f"{name:<{width}}  {record.wins:>6}  {record.win_rate:>6.1%}  {record.average_place:>9.2f}")
 
-def measure_chips(seats, args, rng):
+def measure_chips(seats, args, rng, history):
     def on_deal(number):
         if number % max(1, args.hands // 10) == 0 or number == args.hands:
             print(f"  {number}/{args.hands} deals played", flush=True)
 
     simulation = CashSimulation(seats, args.chips, small_blind=1, big_blind=2,
-                                duplicate=not args.no_duplicate, rng=rng)
+                                duplicate=not args.no_duplicate, rng=rng, history=history)
     results = simulation.run(args.hands, on_deal)
 
     print(f"\n{args.hands} deals, {results.hands} hands, stacks of {args.chips} reset every hand\n")
