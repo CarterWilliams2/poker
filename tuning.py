@@ -1,4 +1,3 @@
-import multiprocessing
 import random
 import statistics
 from collections import deque
@@ -8,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 from agent import Agent
 from hand_strength_agent import HandStrengthAgent
-from simulation import CashSimulation, ChipRecord
+from simulation import CashSimulation, ChipRecord, worker_pool
 
 # The name a trial gives to the head-to-head game between the challenger and the current best.
 HEAD_TO_HEAD = "head-to-head"
@@ -115,23 +114,13 @@ class Tuner:
     @contextmanager
     def _workers_started(self):
         """Starts the worker processes for the length of a with block, unless there's only one
-        worker."""
-        if self._workers == 1:
-            yield
-            return
-        context = multiprocessing.get_context("spawn")
-        pool = self._pool = ProcessPoolExecutor(self._workers, mp_context=context)
-        try:
-            yield
-        except BaseException:
-            # On Ctrl-C or any error, drop the runs still queued. Otherwise shutting down waits
-            # for the workers to play every one of them, which can take minutes.
-            pool.shutdown(wait=True, cancel_futures=True)
-            raise
-        else:
-            pool.shutdown(wait=True)
-        finally:
-            self._pool = None
+        worker. On Ctrl-C or an error they stop in seconds (see simulation.worker_pool)."""
+        with worker_pool(self._workers) as pool:
+            self._pool = pool
+            try:
+                yield
+            finally:
+                self._pool = None
 
     def tune(self, settings: dict, rounds: int, on_trial: Callable[[Trial], None] | None = None):
         """Returns the best settings found, starting from settings."""
