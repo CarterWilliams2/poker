@@ -266,3 +266,29 @@ def test_a_kept_trial_cancels_the_runs_started_for_the_trials_it_replaces():
     # cancelled, 5 runs each, and never played. Every other run is played.
     assert [f.cancelled for f in futures] == [False] * 20 + [True] * 10 + [False] * 10
     assert [f.played for f in futures] == [True] * 20 + [False] * 10 + [True] * 10
+
+
+def counting_strength_agent(settings, rng, path):
+    """A strength agent that adds a line to path each time one is built, so a test can count
+    the runs worker processes played: each trial here builds six."""
+    with open(path, "a") as file:
+        file.write("built\n")
+    return make_strength_agent(settings, rng, samples=3)
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, BrokenPipeError])
+def test_an_error_mid_tune_cancels_the_queued_runs_and_stops_the_workers(error, tmp_path):
+    # Ctrl-C reaches tune as a KeyboardInterrupt, and on_trial printing into a closed pipe
+    # raises BrokenPipeError. Round 1 starts six trials, 36 agent builds in all.
+    path = tmp_path / "builds.txt"
+    tuner = strength_tuner(7, 2)
+    tuner._make_agent = functools.partial(counting_strength_agent, path=str(path))
+
+    def on_trial(trial):
+        raise error
+
+    with pytest.raises(error):
+        tuner.tune(STRENGTH_START, 3, on_trial)
+    # The first trial was played to raise the error, and the runs still queued weren't.
+    assert 6 <= len(path.read_text().splitlines()) < 36
+    assert multiprocessing.active_children() == []

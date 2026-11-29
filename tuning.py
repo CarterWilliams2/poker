@@ -120,12 +120,18 @@ class Tuner:
             yield
             return
         context = multiprocessing.get_context("spawn")
-        with ProcessPoolExecutor(self._workers, mp_context=context) as pool:
-            self._pool = pool
-            try:
-                yield
-            finally:
-                self._pool = None
+        pool = self._pool = ProcessPoolExecutor(self._workers, mp_context=context)
+        try:
+            yield
+        except BaseException:
+            # On Ctrl-C or any error, drop the runs still queued. Otherwise shutting down waits
+            # for the workers to play every one of them, which can take minutes.
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
+        else:
+            pool.shutdown(wait=True)
+        finally:
+            self._pool = None
 
     def tune(self, settings: dict, rounds: int, on_trial: Callable[[Trial], None] | None = None):
         """Returns the best settings found, starting from settings."""
