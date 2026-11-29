@@ -1,5 +1,7 @@
+import itertools
 import math
 import multiprocessing
+from collections import deque
 import pickle
 import random
 import statistics
@@ -80,15 +82,30 @@ def _jobs(seeds: list[int], workers: int, most: int):
     size = 1 if workers == 1 else min(most, max(1, math.ceil(len(seeds) / (8 * workers))))
     return [(first, tuple(seeds[first:first + size])) for first in range(0, len(seeds), size)]
 
-def _in_order(pool: ProcessPoolExecutor | None, play: Callable, jobs: Iterable) -> Iterator:
-    """Each job's result in job order, played by the pool, or here one job at a time."""
+# How many jobs each worker may have sent but not yet read back: enough that no worker waits
+# for its next job, and few enough that memory stays flat however long the run.
+JOBS_IN_FLIGHT_PER_WORKER = 3
+
+def _in_order(pool: ProcessPoolExecutor | None, workers: int, play: Callable,
+              jobs: Iterable) -> Iterator:
+    """Each job's result in job order, played by the pool, or here one job at a time.
+
+    With a pool, at most JOBS_IN_FLIGHT_PER_WORKER jobs a worker are sent ahead. Another is
+    sent each time one is read, and a job is let go of once read, so a long run with a history
+    never holds more than a few jobs' events, and fast workers can't run far ahead."""
     if pool is None:
         for job in jobs:
             yield play(job)
         return
-    futures = [pool.submit(play, job) for job in jobs]
-    for future in futures:
-        yield future.result()
+    jobs = iter(jobs)
+    in_flight = deque(pool.submit(play, job)
+                      for job in itertools.islice(jobs, JOBS_IN_FLIGHT_PER_WORKER * workers))
+    while in_flight:
+        result = in_flight.popleft().result()
+        upcoming = next(jobs, None)
+        if upcoming is not None:
+            in_flight.append(pool.submit(play, upcoming))
+        yield result
 
 def _replay(history: HandHistoryWriter | None, events: list | None):
     if history is not None:
@@ -186,7 +203,7 @@ class Simulation:
                 for first, job_seeds in _jobs(seeds, self._workers, GAMES_A_JOB)]
         number = 0
         with worker_pool(self._workers) as pool:
-            for played in _in_order(pool, _play_games, jobs):
+            for played in _in_order(pool, self._workers, _play_games, jobs):
                 for names, standings, hands, events in played:
                     number += 1
                     if self._history is not None:
@@ -337,7 +354,7 @@ class CashSimulation:
                 for first, job_seeds in _jobs(seeds, self._workers, DEALS_A_JOB)]
         number = 0
         with worker_pool(self._workers) as pool:
-            for played in _in_order(pool, _play_deals, jobs):
+            for played in _in_order(pool, self._workers, _play_deals, jobs):
                 for won, matches in played:
                     number += 1
                     for names, events in matches:

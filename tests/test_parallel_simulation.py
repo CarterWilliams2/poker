@@ -1,15 +1,19 @@
 import functools
+import gc
 import io
 import multiprocessing
 import random
+import weakref
+from concurrent.futures import Future
 import pytest
 from agents import AGENTS
 from game import Action
 from hand_history import HandHistoryWriter, read_records
 from match import IllegalActionError
 from random_agent import RandomAgent
-from simulation import (DEALS_A_JOB, GAMES_A_JOB, CashSimulation, Simulation, _Deals, _Games,
-                        _jobs, _play_deals, _play_games, worker_pool)
+from simulation import (DEALS_A_JOB, GAMES_A_JOB, JOBS_IN_FLIGHT_PER_WORKER, CashSimulation,
+                        Simulation, _Deals, _Games, _in_order, _jobs, _play_deals, _play_games,
+                        worker_pool)
 
 # Spawned workers import what they run by name, so every builder here is a top-level function,
 # a class or a partial, never a lambda.
@@ -181,7 +185,7 @@ def counting_random_agent(rng, path):
 @pytest.mark.parametrize("error", [KeyboardInterrupt, BrokenPipeError])
 def test_an_error_mid_run_cancels_the_queued_deals_and_stops_the_workers(error, tmp_path):
     # Ctrl-C reaches the run as a KeyboardInterrupt, and printing progress into a closed pipe
-    # raises BrokenPipeError. 400 deals build 800 agents, plus one a seat for the check.
+    # raises BrokenPipeError. 2,000 deals build 4,000 agents, plus one a seat for the check.
     path = tmp_path / "builds.txt"
     build = functools.partial(counting_random_agent, path=str(path))
 
@@ -191,10 +195,52 @@ def test_an_error_mid_run_cancels_the_queued_deals_and_stops_the_workers(error, 
     simulation = CashSimulation([("A", build), ("B", build)], 100, 1, 2,
                                 rng=random.Random(1), workers=2)
     with pytest.raises(error):
-        simulation.run(400, on_deal)
-    # The first job of 20 deals was played to raise the error, and most queued ones weren't.
-    assert 2 + 40 <= len(path.read_text().splitlines()) < 2 + 800 // 2
+        simulation.run(2000, on_deal)
+    # The first deal is reported once its job of 20 is read back, and by then one more job has
+    # been sent than the window holds. So however slow this process is, at most 7 of the 100
+    # jobs were ever sent, and the rest never ran.
+    window = JOBS_IN_FLIGHT_PER_WORKER * 2
+    assert 2 + 2 * DEALS_A_JOB <= len(path.read_text().splitlines()) <= 2 + 2 * DEALS_A_JOB * (window + 1)
     assert multiprocessing.active_children() == []
+
+
+class CountingPool:
+    """Stands in for a process pool, running each job as it's sent, and counts the jobs sent."""
+
+    def __init__(self):
+        self.sent = 0
+
+    def submit(self, function, argument):
+        self.sent += 1
+        future = Future()
+        future.set_result(function(argument))
+        return future
+
+
+@pytest.mark.parametrize("workers", [1, 2, 8])
+def test_only_a_few_jobs_a_worker_are_in_flight_and_read_ones_are_let_go(workers):
+    pool = CountingPool()
+    window = JOBS_IN_FLIGHT_PER_WORKER * workers
+    results = _in_order(pool, workers, Payload, range(100))
+    alive = []
+    for read, result in enumerate(results, start=1):
+        assert result.job == read - 1
+        # Sent but not yet read back: never more than the window.
+        assert pool.sent - read <= window
+        alive.append(weakref.ref(result))
+        del result
+        gc.collect()
+        # Nothing keeps a result once it's been read and the next is asked for: only the one
+        # just handed over can still be alive.
+        assert all(ref() is None for ref in alive[:-1])
+    assert pool.sent == 100
+
+
+class Payload:
+    """A job's result that can be watched with weakref."""
+
+    def __init__(self, job):
+        self.job = job
 
 
 def cheater(rng):
