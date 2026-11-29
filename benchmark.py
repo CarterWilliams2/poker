@@ -1,0 +1,46 @@
+import argparse
+import os
+import sys
+import time
+from agents import AGENTS
+from benchmarking import SUITE, SUITE_VERSION, json_path_problem, run_benchmark
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Score a bot on the fixed benchmark suite: seeded duplicate cash deals "
+                    "heads-up against every opponent and at a six-handed table, in big blinds "
+                    "won per 100 hands. The same bot always gets the same score.")
+    parser.add_argument("--bot", choices=sorted(AGENTS), default="tuned",
+                        help="the bot to score (default tuned)")
+    parser.add_argument("--workers", type=int, default=1,
+                        help=f"processes playing deals at once; any number gives the same score "
+                             f"(default 1; this machine has {os.cpu_count()} cores)")
+    parser.add_argument("--json", metavar="FILE",
+                        help="also write the result to FILE as JSON, to compare across commits")
+    args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
+    # Checked before playing, so a bad path doesn't throw the whole run away at the end.
+    problem = args.json and json_path_problem(args.json)
+    if problem:
+        parser.error(f"can't save --json: {problem}")
+
+    hands = sum(m.deals * (len(m.opponents) + 1) for m in SUITE)
+    print(f"Benchmark suite {SUITE_VERSION}: {args.bot}, {len(SUITE)} matchups, {hands} hands, "
+          f"{args.workers} worker{'s' if args.workers > 1 else ''}", file=sys.stderr, flush=True)
+    start = time.perf_counter()
+
+    def on_matchup(result):
+        print(f"  {result.matchup.name}: {result.bb_per_100:+.1f} bb/100 "
+              f"({time.perf_counter() - start:.0f}s)", file=sys.stderr, flush=True)
+
+    result = run_benchmark(AGENTS[args.bot], args.bot, args.workers, on_matchup=on_matchup)
+    print(f"Done in {time.perf_counter() - start:.1f}s\n", file=sys.stderr)
+    print(result.report(), end="")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8", newline="\n") as file:
+            file.write(result.to_json())
+        print(f"\nSaved to {args.json}", file=sys.stderr)
+
+if __name__ == "__main__":
+    main()
