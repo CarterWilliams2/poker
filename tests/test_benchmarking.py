@@ -1,0 +1,132 @@
+import functools
+import json
+import math
+import random
+import pytest
+from agents import AGENTS
+from benchmarking import (BIG_BLIND, BOT_SEAT, SMALL_BLIND, STARTING_CHIPS, SUITE, SUITE_VERSION,
+                          BenchmarkResult, Matchup, MatchupResult, run_benchmark)
+from hand_strength_agent import HandStrengthAgent
+from simulation import CashSimulation
+
+
+def test_the_suite_is_pinned():
+    # Changing any of this changes every score. Bump SUITE_VERSION and update this test with it.
+    assert SUITE_VERSION == 1
+    assert (STARTING_CHIPS, SMALL_BLIND, BIG_BLIND, BOT_SEAT) == (100, 1, 2, "Bot")
+    assert [(m.name, m.opponents, m.deals, m.seed) for m in SUITE] == [
+        ("heads-up vs random", ("random",), 10_000, 501),
+        ("heads-up vs calling", ("calling",), 10_000, 502),
+        ("heads-up vs aggressive", ("aggressive",), 10_000, 503),
+        ("heads-up vs strength", ("strength",), 10_000, 504),
+        ("heads-up vs tight", ("tight",), 10_000, 505),
+        ("heads-up vs tuned", ("tuned",), 10_000, 506),
+        ("six-handed table", ("random", "calling", "aggressive", "tight", "tuned"), 5_000, 507),
+    ]
+
+
+def test_the_suite_only_uses_registered_opponents_and_different_seeds():
+    assert all(opponent in AGENTS for m in SUITE for opponent in m.opponents)
+    assert len({m.seed for m in SUITE}) == len(SUITE)
+    assert len({m.name for m in SUITE}) == len(SUITE)
+
+
+# A small suite, so the tests run in a moment. It has a heads-up matchup and a table, like the
+# real one.
+SMALL = (Matchup("heads-up vs tight", ("tight",), 60, 11),
+         Matchup("three-handed table", ("random", "calling"), 30, 12))
+
+
+def test_a_benchmark_plays_each_matchup_like_a_seeded_cash_simulation():
+    result = run_benchmark(AGENTS["tuned"], "tuned", suite=SMALL)
+    assert result.bot == "tuned"
+    assert [r.matchup for r in result.results] == list(SMALL)
+    for r in result.results:
+        seats = ([(BOT_SEAT, AGENTS["tuned"])]
+                 + [(opponent, AGENTS[opponent]) for opponent in r.matchup.opponents])
+        played = CashSimulation(seats, 100, 1, 2, rng=random.Random(r.matchup.seed),
+                                workers=1).run(r.matchup.deals)
+        assert r.hands == played.hands == r.matchup.deals * len(seats)
+        assert (r.bb_per_100, r.margin) == (played.records[BOT_SEAT].bb_per_100,
+                                            played.records[BOT_SEAT].margin)
+        assert r.others == {name: played.records[name].bb_per_100 for name in r.matchup.opponents}
+
+
+def test_every_worker_count_gives_the_same_score_and_the_same_json():
+    one = run_benchmark(AGENTS["tuned"], "tuned", 1, SMALL)
+    assert run_benchmark(AGENTS["tuned"], "tuned", 2, SMALL) == one
+    assert run_benchmark(AGENTS["tuned"], "tuned", 3, SMALL).to_json() == one.to_json()
+
+
+def test_the_small_suite_score_is_pinned():
+    # Recorded when the benchmark was added, so a change to how it plays or scores shows up.
+    result = run_benchmark(AGENTS["tuned"], "tuned", suite=SMALL)
+    assert [round(r.bb_per_100, 6) for r in result.results] == [60.833333, 249.444444]
+    assert round(result.score, 6) == 155.138889
+
+
+def test_a_bot_passed_in_is_scored_too():
+    looser = functools.partial(HandStrengthAgent, preflop_call=3)
+    loose = run_benchmark(looser, "looser strength", 2, SMALL)
+    assert loose.bot == "looser strength"
+    assert loose.score != run_benchmark(AGENTS["strength"], "strength", 1, SMALL).score
+
+
+def test_the_score_is_the_mean_and_the_margins_add_in_quadrature():
+    def matchup_result(bb, margin):
+        return MatchupResult(SMALL[0], 10, bb, margin)
+
+    result = BenchmarkResult("x", (matchup_result(30.0, 3.0), matchup_result(-10.0, 4.0)))
+    assert result.score == 10.0
+    assert result.margin == 2.5
+    assert BenchmarkResult("x", (matchup_result(5.0, 2.0),)).margin == 2.0
+
+
+def test_the_json_holds_everything_needed_to_compare_runs():
+    result = run_benchmark(AGENTS["tuned"], "tuned", suite=SMALL)
+    data = json.loads(result.to_json())
+    assert result.to_json().endswith("}\n")
+    assert data["suite"] == SUITE_VERSION
+    assert data["bot"] == "tuned"
+    assert (data["score"], data["margin"]) == (result.score, result.margin)
+    assert data["stakes"] == {"starting_chips": 100, "small_blind": 1, "big_blind": 2}
+    assert data["matchups"] == [
+        {"name": r.matchup.name, "opponents": list(r.matchup.opponents), "deals": r.matchup.deals,
+         "seed": r.matchup.seed, "hands": r.hands, "bb_per_100": r.bb_per_100,
+         "margin": r.margin, "others": r.others}
+        for r in result.results]
+
+
+def test_the_report_lists_every_matchup_and_the_overall_score():
+    results = (MatchupResult(Matchup("heads-up vs random", ("random",), 100, 1), 200, 12.345, 4.0),
+               MatchupResult(Matchup("six-handed table", ("random",) * 5, 50, 2), 300, -2.0, 1.5))
+    lines = BenchmarkResult("tuned", results).report().splitlines()
+    assert lines[0] == "Benchmark suite 1: tuned"
+    assert lines[2].split() == ["Matchup", "Deals", "Hands", "bb/100", "95%", "interval"]
+    assert lines[3].split() == ["heads-up", "vs", "random", "100", "200", "+12.3", "+8.3", "to",
+                                "+16.3"]
+    assert lines[4].split() == ["six-handed", "table", "50", "300", "-2.0", "-3.5", "to", "-0.5"]
+    score, margin = (12.345 - 2.0) / 2, math.sqrt(4.0 ** 2 + 1.5 ** 2) / 2
+    assert lines[5].split() == ["Overall", "score", "500", f"{score:+.1f}",
+                                f"{score - margin:+.1f}", "to", f"{score + margin:+.1f}"]
+    # The columns line up.
+    assert len({len(line) for line in lines[2:]}) == 1
+
+
+def test_progress_is_reported_after_each_matchup_in_order():
+    seen = []
+    result = run_benchmark(AGENTS["random"], "random", suite=SMALL, on_matchup=seen.append)
+    assert seen == list(result.results)
+
+
+def test_an_unknown_opponent_is_refused_before_anything_is_played():
+    seen = []
+    suite = SMALL + (Matchup("heads-up vs nobody", ("nobody",), 10, 1),)
+    with pytest.raises(ValueError, match="nobody"):
+        run_benchmark(AGENTS["random"], "random", suite=suite, on_matchup=seen.append)
+    assert seen == []
+
+
+def test_more_than_one_worker_needs_a_picklable_bot():
+    with pytest.raises(TypeError, match="picklable"):
+        run_benchmark(lambda rng: HandStrengthAgent(rng), "lambda", 2, SMALL)
