@@ -402,3 +402,47 @@ def test_a_check_that_tableview_legal_rules_out_stops_the_match():
     with pytest.raises(Exception, match="You tried to check"):
         while True:
             match.play_hand()
+
+
+@pins("TableView")
+def test_tableview_legal_raises_to_exactly_the_totals_the_game_takes():
+    # server/human.py takes a raise to any total from min_raise_to to max_raise_to, and none when
+    # can_raise is false, so these have to be exactly the totals the game takes. That covers the
+    # smallest raise, a short all-in, and a short all-in not reopening the betting.
+    seen = set()
+    match = None
+
+    def decide(view):
+        game, you = match.game, match.players[0]
+        legal = view.legal
+        all_in = view.committed_this_round + view.chips
+        taken = [amount for amount in range(all_in + 2) if game.is_legal(you, Action.RAISE, amount)]
+        if legal.can_raise:
+            assert taken == list(range(legal.min_raise_to, legal.max_raise_to + 1))
+            assert legal.max_raise_to == all_in
+            seen.add("only all-in" if legal.min_raise_to == legal.max_raise_to else "a range")
+        else:
+            assert legal.min_raise_to is legal.max_raise_to is None
+            assert taken == []
+            can_act = [seat for seat in view.opponents if not seat.folded and seat.chips > 0]
+            if view.chips <= legal.to_call:
+                seen.add("calling is all-in")
+            else:
+                seen.add("not reopened" if can_act else "nobody left to call")
+        if legal.can_raise and rng.random() < 0.4:
+            return Action.RAISE, rng.choice([legal.min_raise_to, legal.max_raise_to])
+        return (Action.CHECK, 0) if legal.can_check else (Action.CALL, 0)
+    # Betting that isn't reopened only comes up now and then. The last two games have it.
+    games = [(("random", "aggressive", "calling"), 30, seed) for seed in range(40)]
+    games += [(("random", "random", "calling", "calling"), 60, 3),
+              (("aggressive", "random", "random"), 40, 47)]
+    for bots, chips, seed in games:
+        rng = random.Random(seed)
+        match = human_match(decide, *bots, chips=chips, seed=seed)
+        while not match.is_over() and match.players[0] not in match.eliminated:
+            match.play_hand()
+    # With chips to spare, raising is shut when nobody is left to call it, or when a short all-in
+    # hasn't put the bet up by a full raise since you last acted.
+    assert seen == {"a range", "only all-in", "calling is all-in", "nobody left to call",
+                    "not reopened"}
+

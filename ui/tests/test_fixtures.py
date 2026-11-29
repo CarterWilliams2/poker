@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import pytest
 from server.engine import MAX_PLAYERS, MIN_PLAYERS
-from server.fixtures import FOLDER, PLAY_SAMPLES, SAMPLES, write
+from server.fixtures import FOLDER, PLAY_SAMPLES, SAMPLES, record_play, write
 
 PROTOCOL = Path(__file__).resolve().parents[1] / "PROTOCOL.md"
 
@@ -92,10 +92,27 @@ def test_the_playing_sample_has_every_kind_of_turn_and_move():
     assert {legal["can_check"] for legal in turns} == {True, False}
     yours = [message for message in messages if message["type"] == "action"
              and message["name"] == "You"]
-    assert {message["action"] for message in yours} == {"fold", "check", "call"}
+    assert {message["action"] for message in yours} == {"fold", "check", "call", "raise"}
     # Calling all you have left.
-    assert any(message["table"]["seats"][0]["chips"] == 0 for message in yours)
+    assert any(message["table"]["seats"][0]["chips"] == 0 and message["action"] == "call"
+               for message in yours)
     assert messages[-2] == {**messages[-2], "type": "busted", "name": "You"}
+
+
+def test_the_playing_sample_has_a_bet_a_raise_and_an_all_in_short_of_a_full_raise():
+    messages = sample("playing")
+    raises = set()
+    for turn, move in zip(messages, messages[1:]):
+        if turn["type"] != "your_turn":
+            continue
+        legal = turn["legal"]
+        if legal["min_raise_to"] is None:
+            raises.add("not open")
+        elif move["action"] == "raise":
+            bet_before = any(seat["bet"] > 0 for seat in turn["table"]["seats"])
+            only_all_in = legal["min_raise_to"] == legal["max_raise_to"]
+            raises.add("all-in" if only_all_in else "raise" if bet_before else "bet")
+    assert raises == {"not open", "bet", "raise", "all-in"}
 
 
 def test_the_playing_sample_keeps_cards_face_down_unless_there_is_a_showdown():
@@ -111,3 +128,10 @@ def test_the_playing_sample_keeps_cards_face_down_unless_there_is_a_showdown():
         face_down = any(seat["cards"] is None for seat in hand[-1]["table"]["seats"])
         kinds.add((showdown, face_down))
     assert {(True, False), (False, True)} <= kinds
+
+
+def test_recording_stops_if_the_script_makes_a_move_the_server_turns_down(monkeypatch):
+    monkeypatch.setattr("server.fixtures.scripted_move",
+                        lambda legal, hand: {"type": "act", "action": "raise", "amount": 1})
+    with pytest.raises(ValueError, match="the script's move was turned down: you can"):
+        record_play(PLAY_SAMPLES["playing"])

@@ -68,7 +68,7 @@ test('goes through every table size, smallest first', () => {
     2, 3, 3, 4, 5, 6, 7, 8,
   ])
   expect(headings[0]).toBe('heads-up: 2 seats, 16 states')
-  expect(headings[1]).toBe('playing: 3 seats, 50 states')
+  expect(headings[1]).toBe('playing: 3 seats, 101 states')
 })
 
 test('links to each sample', () => {

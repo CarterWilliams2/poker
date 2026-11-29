@@ -122,7 +122,9 @@ class MatchReporter:
 
     def report_turn(self, legal):
         """Tells the viewer it's their turn, and what they can do, from their view's legal."""
-        self._report("your_turn", legal={"can_check": legal.can_check, "to_call": legal.to_call})
+        self._report("your_turn", legal={"can_check": legal.can_check, "to_call": legal.to_call,
+                                          "min_raise_to": legal.min_raise_to,
+                                          "max_raise_to": legal.max_raise_to})
 
     def _report(self, kind: str, **details):
         self._send(json.dumps({"type": kind, **details, "table": self._table},

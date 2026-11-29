@@ -33,19 +33,23 @@ SAMPLES = {
                     "chips": 20, "seed": 295, "max_hands": 1},
 }
 
-# Games played from your seat, by a script that calls every bet, except on every third hand,
-# when it folds to one. They play the same way for the same seed.
+# Games played from your seat, by scripted_move. They play the same way for the same seed.
 PLAY_SAMPLES = {
-    # Your turns with and without a bet to call, and you folding, checking and calling. A showdown
-    # turns over the bots' cards, a hand won without one keeps them face down, and you go out.
-    "playing": {"opponents": ["random", "calling"], "chips": 10, "seed": 53},
+    # Your turns with and without a bet to call, and with and without a raise open to you. You
+    # fold, check, call, bet, raise, and raise all-in when that's all you can do. A showdown turns
+    # over the bots' cards, a hand won without one keeps them face down, and you go out.
+    "playing": {"opponents": ["random", "calling"], "chips": 20, "seed": 104},
 }
 
 def scripted_move(legal: dict, hand: int):
-    """The move the script makes on a your_turn message's legal moves, in that hand."""
+    """The act message the script answers a your_turn message's legal moves with, in that hand. It
+    makes the smallest raise it can in hands 1, 4, 7 and so on, folds to a bet in hands 3, 6, 9 and
+    so on, and otherwise checks or calls."""
+    if hand % 3 == 1 and legal["min_raise_to"] is not None:
+        return {"type": "act", "action": "raise", "amount": legal["min_raise_to"]}
     if legal["can_check"]:
-        return "check"
-    return "fold" if hand % 3 == 0 else "call"
+        return {"type": "act", "action": "check"}
+    return {"type": "act", "action": "fold" if hand % 3 == 0 else "call"}
 
 def record(settings: dict):
     """A match's messages, exactly as the server sends them."""
@@ -62,7 +66,10 @@ def record_play(settings: dict):
         message = json.loads(text)
         if message["type"] == "your_turn":
             move = scripted_move(message["legal"], message["table"]["hand"])
-            game.human.receive(json.dumps({"type": "act", "action": move}))
+            problem = game.human.receive(json.dumps(move))
+            # A move the server turns down would leave the game waiting for another forever.
+            if problem is not None:
+                raise ValueError(f"the script's move was turned down: {problem}")
     game = PlayGame(PlaySettings(type="start", **settings), send)
     game.play()
     return messages

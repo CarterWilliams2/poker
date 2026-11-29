@@ -38,8 +38,14 @@ export type ShownHand = { name: string; cards: string[]; hand: string }
 // Where a player finished, from first to last.
 export type Standing = { name: string; chips: number; place: number }
 
-// What you can do on your turn. You can always fold.
-export type Legal = { can_check: boolean; to_call: number }
+// What you can do on your turn. You can always fold. Raising is open to any total from
+// min_raise_to to max_raise_to, which are null when you can't raise.
+export type Legal = {
+  can_check: boolean
+  to_call: number
+  min_raise_to: number | null
+  max_raise_to: number | null
+}
 
 export type YourTurnMessage = { type: 'your_turn'; legal: Legal; table: TableState }
 
@@ -56,5 +62,5 @@ export type TableMessage =
 
 export type Message = TableMessage | { type: 'error'; message: string }
 
-// The moves you can make at /ws/play.
-export type Move = 'fold' | 'check' | 'call'
+// The moves you can make at /ws/play. A raise's amount is the total to raise to.
+export type Move = { action: 'fold' | 'check' | 'call' } | { action: 'raise'; amount: number }

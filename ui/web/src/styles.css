@@ -418,6 +418,36 @@ code {
   padding-top: 0.5rem;
 }
 
+/* A bet or raise: a slider and a box for the total, and the button that makes it. */
+.raise {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.raise input[type='range'] {
+  width: 10rem;
+  accent-color: #f2c14e;
+}
+
+.raise input[type='number'] {
+  box-sizing: border-box;
+  width: 5rem;
+  padding: 0.5rem 0.6rem;
+  border: none;
+  border-radius: 0.5rem;
+  background: #fffdf8;
+  color: #1b1b1b;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Wide enough for "Raise to 1000" or "All in 1000", so the row doesn't shift as the total
+   changes. */
+.raise button {
+  min-width: 10rem;
+}
+
 .playback {
   display: flex;
   align-items: center;

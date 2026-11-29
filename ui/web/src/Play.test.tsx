@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { pauseAfter } from './events.ts'
 import { FakeSocket, sockets, useFakeSockets } from './fakeSocket.ts'
 import Play from './Play.tsx'
-import type { TableMessage, YourTurnMessage } from './protocol.ts'
+import type { ActionMessage, TableMessage, YourTurnMessage } from './protocol.ts'
 import PLAYING from '../../fixtures/playing.json'
 
 // A game recorded from the server, with a script making your moves.
@@ -44,6 +44,34 @@ const moves = () =>
     .map((button) => button.textContent)
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
 const sent = () => sockets[0].sent.slice(1).map((text) => JSON.parse(text))
+const amountBox = () => screen.getByRole('spinbutton', { name: 'Amount' })
+
+// Makes the move the script made at the turn whose message is at turn, through the page, the way
+// you would: a raise has its total typed in first, unless all-in is the only one.
+function answer(turn: number) {
+  const { action, amount } = GAME[turn + 1] as ActionMessage
+  const { legal } = GAME[turn] as YourTurnMessage
+  if (action === 'raise' && legal.min_raise_to === legal.max_raise_to) {
+    click(`All in ${amount}`)
+  } else if (action === 'raise') {
+    fireEvent.change(amountBox(), { target: { value: String(amount) } })
+    click(moves().at(-1)!)
+  } else {
+    click(moves().find((name) => name!.toLowerCase().startsWith(action))!)
+  }
+}
+
+// Plays the recorded game up to its turn at turn, answering each one before it as the script did.
+function playUpTo(turn: number) {
+  let next = 0
+  for (const before of TURNS.filter((index) => index < turn)) {
+    serveTurn(next)
+    answer(before)
+    next = before + 1
+  }
+  serveTurn(next)
+}
+
 const faceDown = (name: string) =>
   within(screen.getByRole('region', { name })).queryAllByRole('img', { name: 'Face-down card' })
     .length
@@ -60,7 +88,7 @@ test('asks this address for a game, once connected', () => {
 test('offers your moves only once the moves before yours have played back', () => {
   playing()
   const next = serveTurn(0)
-  click('Call 2')
+  answer(TURNS[0])
   // After your move, the server sends everything up to your next turn at once.
   const turn = TURNS[1]
   for (const message of GAME.slice(next, turn + 1)) sockets[0].receive(message)
@@ -69,59 +97,91 @@ test('offers your moves only once the moves before yours have played back', () =
     expect(status()).toBe('Hand 1')
     wait(pauseAfter(message))
   }
-  expect(moves()).toEqual(['Fold', 'Call 2'])
+  expect(moves()).toEqual(['Fold', 'Check', 'Bet 2'])
   expect(status()).toBe('Hand 1: your turn')
 })
 
-test('the first turn offers fold and call, with what calling costs', () => {
+test('the first turn offers fold, call with what it costs, and a raise', () => {
   playing()
   serveTurn(0)
-  expect(moves()).toEqual(['Fold', 'Call 2'])
+  expect(moves()).toEqual(['Fold', 'Call 2', 'Raise to 4'])
   expect(status()).toBe('Hand 1: your turn')
 })
 
 test('making a move sends it and takes the buttons away until your next turn', () => {
   playing()
   const next = serveTurn(0)
-  click('Call 2')
-  expect(sent()).toEqual([{ type: 'act', action: 'call' }])
+  click('Raise to 4')
+  expect(sent()).toEqual([{ type: 'act', action: 'raise', amount: 4 }])
   expect(moves()).toEqual([])
   // Your move shows as soon as it comes back.
   sockets[0].receive(GAME[next])
   expect(
     within(screen.getByRole('region', { name: 'You' })).getByTitle('Last action').textContent,
-  ).toBe('Calls 2')
+  ).toBe('Raises to 4')
   for (const message of GAME.slice(next + 1, TURNS[1] + 1)) sockets[0].receive(message)
   for (const message of GAME.slice(next, TURNS[1])) wait(pauseAfter(message))
-  expect(moves()).toEqual(['Fold', 'Call 2'])
+  expect(moves()).toEqual(['Fold', 'Check', 'Bet 2'])
 })
 
-test('with nothing to call, it offers a check instead', () => {
+test('with nothing to call, it offers a check and a bet instead', () => {
   playing()
-  let next = 0
-  while (!(GAME[TURNS.find((index) => index >= next)!] as YourTurnMessage).legal.can_check) {
-    next = serveTurn(next)
-    click(moves()[1]!)
-  }
-  serveTurn(next)
-  expect(moves()).toEqual(['Fold', 'Check'])
+  playUpTo(TURNS[1])
+  expect(moves()).toEqual(['Fold', 'Check', 'Bet 2'])
   click('Check')
   expect(sent().at(-1)).toEqual({ type: 'act', action: 'check' })
 })
 
-test('says when calling puts you all-in, and folding sends a fold', () => {
+test('plays the whole recorded game through the page, sending the moves the script made', () => {
   playing()
   let next = 0
-  for (const _ of TURNS.slice(0, -1)) {
-    next = serveTurn(next)
-    click(moves()[1]!)
+  for (const turn of TURNS) {
+    serveTurn(next)
+    answer(turn)
+    const { action, amount } = GAME[turn + 1] as ActionMessage
+    expect(sent().at(-1)).toEqual(
+      action === 'raise' ? { type: 'act', action, amount } : { type: 'act', action },
+    )
+    next = turn + 1
   }
-  serveTurn(next)
+  expect(sent()).toHaveLength(TURNS.length)
+})
+
+test('says when calling puts you all-in, and folding sends a fold', () => {
+  playing()
+  playUpTo(TURNS.at(-1)!)
   const last = GAME[TURNS.at(-1)!] as YourTurnMessage
   expect(last.legal.to_call).toBe(last.table.seats[0].chips)
+  expect(last.legal.min_raise_to).toBeNull()
   expect(moves()).toEqual(['Fold', `Call ${last.legal.to_call}, all in`])
   click('Fold')
   expect(sent().at(-1)).toEqual({ type: 'act', action: 'fold' })
+})
+
+test('when you are too short for a full raise, all-in is the only raise', () => {
+  playing()
+  const turn = TURNS.find((index) => {
+    const { legal } = GAME[index] as YourTurnMessage
+    return legal.min_raise_to !== null && legal.min_raise_to === legal.max_raise_to
+  })!
+  playUpTo(turn)
+  const { legal } = GAME[turn] as YourTurnMessage
+  expect(moves().at(-1)).toBe(`All in ${legal.max_raise_to}`)
+  expect(screen.queryByRole('slider')).toBeNull()
+  expect(screen.queryByRole('spinbutton')).toBeNull()
+  click(`All in ${legal.max_raise_to}`)
+  expect(sent().at(-1)).toEqual({ type: 'act', action: 'raise', amount: legal.max_raise_to })
+})
+
+test('each turn starts the raise at its own smallest total', () => {
+  playing()
+  serveTurn(0)
+  fireEvent.change(amountBox(), { target: { value: '9' } })
+  expect(moves().at(-1)).toBe('Raise to 9')
+  // Raising by the recorded amount again, the next turn's box starts from that turn's least.
+  answer(TURNS[0])
+  serveTurn(TURNS[0] + 1)
+  expect((amountBox() as HTMLInputElement).value).toBe('2')
 })
 
 test("the bots' cards are face down until the showdown turns them over", () => {
@@ -147,25 +207,30 @@ test("the bots' cards are face down until the showdown turns them over", () => {
 test('a move the server turns down gives the buttons back, with why', () => {
   playing()
   const next = serveTurn(0)
-  click('Call 2')
-  sockets[0].receive({ type: 'error', message: "you can't check when it's 2 to call" })
+  fireEvent.change(amountBox(), { target: { value: '7' } })
+  click('Raise to 7')
+  sockets[0].receive({ type: 'error', message: 'you can raise to 8 to 20, not 7' })
   expect(screen.getByRole('alert').textContent).toBe(
-    "The server turned that move down: you can't check when it's 2 to call",
+    'The server turned that move down: you can raise to 8 to 20, not 7',
   )
-  expect(moves()).toEqual(['Fold', 'Call 2'])
+  // The amount you picked is still there to change.
+  expect(moves()).toEqual(['Fold', 'Call 2', 'Raise to 7'])
+  click('Raise to 7')
+  sockets[0].receive({ type: 'error', message: 'you can raise to 8 to 20, not 7' })
+  expect(moves()).toEqual(['Fold', 'Call 2', 'Raise to 7'])
   click('Call 2')
   expect(moves()).toEqual([])
   expect(screen.queryByRole('alert')).toBeNull()
   sockets[0].receive(GAME[next])
   expect(screen.queryByRole('alert')).toBeNull()
-  expect(sent()).toHaveLength(2)
+  expect(sent()).toHaveLength(3)
 })
 
 test('says where you finished when the game is over', () => {
   playing()
   for (const message of GAME) sockets[0].receive(message)
   for (const _ of GAME) fireEvent.click(screen.getByRole('button', { name: 'Step' }))
-  expect(status()).toBe('You finished 2nd after 4 hands')
+  expect(status()).toBe('You finished 2nd after 8 hands')
   expect(moves()).toEqual([])
   expect(screen.getByText('Reload the page to play again.')).toBeTruthy()
 })
@@ -184,10 +249,10 @@ test('says when you won, and in one hand', () => {
 test('the hand log says what you did in your own words', () => {
   playing()
   const next = serveTurn(0)
-  click('Call 2')
+  click('Raise to 4')
   sockets[0].receive(GAME[next])
   const log = screen.getByRole('complementary', { name: 'Hand log' })
-  expect(within(log).getAllByRole('listitem').at(-1)!.textContent).toBe('You call 25')
+  expect(within(log).getAllByRole('listitem').at(-1)!.textContent).toBe('You raise to 47')
 })
 
 test('a start the server turns down is shown, with nothing to play', () => {

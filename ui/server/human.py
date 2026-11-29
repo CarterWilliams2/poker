@@ -2,7 +2,7 @@ import queue
 import random
 import threading
 from typing import Callable, Literal
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from server.engine import MAX_PLAYERS, MIN_PLAYERS, Action, TableView
 from server.watch import MatchReporter, TableSettings, bot_seats, known_bots, parse, pick_seed
 
@@ -28,7 +28,18 @@ class Move(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     type: Literal["act"]
-    action: Literal["fold", "check", "call"]
+    action: Literal["fold", "check", "call", "raise"]
+    # For a raise, the total to bet this round, like the amount in an action message. Only a raise
+    # has one.
+    amount: int | None = None
+
+    @model_validator(mode="after")
+    def amount_only_for_a_raise(self):
+        if self.action == "raise" and self.amount is None:
+            raise ValueError("amount: a raise needs the total to raise to")
+        if self.action != "raise" and self.amount is not None:
+            raise ValueError(f"amount: only a raise has one, not a {self.action}")
+        return self
 
 class PlayerLeft(Exception):
     """The browser went away, so there's nobody to play your seat."""
@@ -60,7 +71,7 @@ class HumanAgent:
         move = self._moves.get()
         if move is LEFT:
             raise PlayerLeft
-        return move, 0
+        return move
 
     def receive(self, text: str):
         """Takes a message from the browser, and passes it to the match if it's a move it can make
@@ -70,21 +81,35 @@ class HumanAgent:
         except ValueError as error:
             return str(error)
         with self._lock:
-            problem = self._problem_with(move.action)
+            problem = self._problem_with(move)
             if problem is None:
                 self._legal = None
-                self._moves.put(Action(move.action))
+                self._moves.put((Action(move.action), move.amount or 0))
         return problem
 
-    def _problem_with(self, action: str):
+    def _problem_with(self, move: Move):
         legal = self._legal
         if legal is None:
             return "it isn't your turn"
-        if action == "check" and not legal.can_check:
+        if move.action == "check" and not legal.can_check:
             return f"you can't check when it's {legal.to_call} to call"
-        if action == "call" and not legal.can_call:
+        if move.action == "call" and not legal.can_call:
             return "there's nothing to call, so check instead"
+        if move.action == "raise":
+            return self._problem_with_raise(legal, move.amount)
         return None
+
+    @staticmethod
+    def _problem_with_raise(legal, amount: int):
+        # The engine says which totals it takes: every one from min_raise_to to max_raise_to, and
+        # none at all when nobody could call a raise or a short all-in hasn't reopened the betting.
+        if not legal.can_raise:
+            return "you can't raise now"
+        if legal.min_raise_to <= amount <= legal.max_raise_to:
+            return None
+        if legal.min_raise_to == legal.max_raise_to:
+            return f"you can only raise all-in, to {legal.max_raise_to}"
+        return f"you can raise to {legal.min_raise_to} to {legal.max_raise_to}, not {amount}"
 
     def leave(self):
         """Ends the game: the next time the match waits for a move, it raises PlayerLeft."""

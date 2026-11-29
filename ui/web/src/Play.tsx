@@ -4,7 +4,8 @@ import { bubblesAt, sweptBets } from './events.ts'
 import HandLog from './HandLog.tsx'
 import { handLog, ordinal } from './log.ts'
 import { PlaybackControls } from './Playback.tsx'
-import { YOU, type Move, type TableMessage, type YourTurnMessage } from './protocol.ts'
+import Moves from './Moves.tsx'
+import { YOU, type Move, type TableMessage } from './protocol.ts'
 import Table from './Table.tsx'
 import { useMatch } from './useMatch.tsx'
 
@@ -13,17 +14,20 @@ import { useMatch } from './useMatch.tsx'
 // your move. Loading the page starts a new game.
 export default function Play() {
   const { messages, playback, problem, refusals, send } = useMatch(playGame)
-  // The turn you last moved on, by the index of its message, and how many moves the server had
-  // turned down by then. A move it turns down gives you the buttons back.
-  const [moved, setMoved] = useState({ at: -1, refusals: 0 })
+  // The turn you last moved on, by the index of its message, the move, and how many moves the
+  // server had turned down by then. A move it turns down gives you the buttons back.
+  const [moved, setMoved] = useState<{ at: number; move?: Move; refusals: number }>({
+    at: -1,
+    refusals: 0,
+  })
   const { shown } = playback
   const message = messages[shown]
   const refused = moved.at === shown && refusals.length > moved.refusals
   const turn = message?.type === 'your_turn' && (moved.at !== shown || refused) ? message : null
 
-  function move(action: Move) {
-    send({ type: 'act', action })
-    setMoved({ at: shown, refusals: refusals.length })
+  function move(chosen: Move) {
+    send({ type: 'act', ...chosen })
+    setMoved({ at: shown, move: chosen, refusals: refusals.length })
   }
 
   return (
@@ -49,7 +53,13 @@ export default function Play() {
               speed={playback.speed}
             />
             <div className="your-move" role="group" aria-label="Your move">
-              {turn && !problem && <Moves turn={turn} onMove={move} />}
+              {turn && !problem && (
+                <Moves
+                  turn={turn}
+                  onMove={move}
+                  raised={refused && moved.move?.action === 'raise' ? moved.move.amount : null}
+                />
+              )}
               {refused && !problem && (
                 <p className="error" role="alert">
                   The server turned that move down: {refusals.at(-1)}
@@ -62,23 +72,6 @@ export default function Play() {
         </div>
       )}
     </main>
-  )
-}
-
-// The buttons for the moves open to you: fold, and then check or call.
-function Moves({ turn, onMove }: { turn: YourTurnMessage; onMove: (action: Move) => void }) {
-  const { can_check: canCheck, to_call: toCall } = turn.legal
-  const you = turn.table.seats.find((seat) => seat.name === YOU)!
-  return (
-    <>
-      <button onClick={() => onMove('fold')}>Fold</button>
-      {canCheck && <button onClick={() => onMove('check')}>Check</button>}
-      {toCall > 0 && (
-        <button onClick={() => onMove('call')}>
-          {toCall === you.chips ? `Call ${toCall}, all in` : `Call ${toCall}`}
-        </button>
-      )}
-    </>
   )
 }
 
