@@ -126,27 +126,33 @@ The `table` in every message is the table as you see it. Your `cards` are face u
 It's your move. Its `table` is the same as the message before it.
 
 ```json
-{"type": "your_turn", "legal": {"can_check": false, "to_call": 4}, "table": {...}}
+{"type": "your_turn", "legal": {"can_check": false, "to_call": 4, "min_raise_to": 8, "max_raise_to": 96}, "table": {...}}
 ```
+
+`legal` says what you can do. You can always fold, and:
 
 | Field | Meaning |
 |---|---|
-| `legal` | What you can do. You can always fold. `can_check` says whether you can check, which you can when there's no bet to call. `to_call` is what it costs to call, and 0 when there's nothing to call. It's never more than your `chips`, and calling it all puts you all-in. |
+| `can_check` | Whether you can check, which you can when there's no bet to call. |
+| `to_call` | What it costs to call, and 0 when there's nothing to call. It's never more than your `chips`, and calling it all puts you all-in. |
+| `min_raise_to`, `max_raise_to` | The smallest and largest totals you can bet or raise to this betting round, counting your `bet` already in. Every total between them is open too. `max_raise_to` is always all-in. When you're too short for a full raise, both are your all-in total. Both are `null` when you can't raise: nobody else could call it, or the bet has gone up by less than a full raise since you last acted, so the betting hasn't reopened for you. |
+
+The engine works these out, so its rules are the ones that count: a raise must go up by at least the big blind and at least the biggest raise so far this round, unless it's all-in.
 
 ### `act`
 
 Your move, sent after a `your_turn`:
 
 ```json
-{"type": "act", "action": "call"}
+{"type": "act", "action": "raise", "amount": 40}
 ```
 
-`action` is `fold`, `check` or `call`. The amount follows from the table, so the move has none. The `action` message that comes back reports it with your total bet, the same as any player's.
+`action` is `fold`, `check`, `call` or `raise`. A raise has an `amount`, the total you're raising to, from `min_raise_to` to `max_raise_to`. When nobody has bet this betting round, that's a bet. The other moves have no `amount`, since it follows from the table. The `action` message that comes back reports your move with your total bet, the same as any player's.
 
-A move that isn't open to you gets an `error`, and the server goes on waiting for one that is. That covers a check when there's a bet to call, a call when there's nothing to call, any move before your turn or after the one you've already made, and anything that isn't an `act`, binary frames included:
+A move that isn't open to you gets an `error`, and the server goes on waiting for one that is. That covers a check when there's a bet to call, a call when there's nothing to call, a raise when you can't raise or to a total outside the range, a raise without an `amount` or another move with one, any move before your turn or after the one you've already made, and anything that isn't an `act`, binary frames included:
 
 ```json
-{"type": "error", "message": "you can't check when it's 4 to call"}
+{"type": "error", "message": "you can raise to 8 to 96, not 6"}
 ```
 
 ## Samples

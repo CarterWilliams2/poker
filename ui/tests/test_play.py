@@ -111,7 +111,7 @@ def test_a_game_plays_through_the_real_server():
                 message = json.loads(text)
                 if message["type"] == "your_turn":
                     move = scripted_move(message["legal"], message["table"]["hand"])
-                    browser.send(json.dumps({"type": "act", "action": move}))
+                    browser.send(json.dumps(move))
     assert received == record_play(settings)
     assert json.loads(received[-1])["type"] == "match_over"
 

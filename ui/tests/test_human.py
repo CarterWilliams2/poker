@@ -38,8 +38,25 @@ def every_third_hand_folds(legal, hand):
     return folder(legal, hand) if hand % 3 == 0 else caller(legal, hand)
 
 
-def act(action):
-    return json.dumps({"type": "act", "action": action})
+def raiser(legal, hand):
+    """Raises whenever it can: the least it can, all-in, or halfway between, depending on the
+    hand. Every fourth hand it only calls."""
+    low, high = legal["min_raise_to"], legal["max_raise_to"]
+    if low is None or hand % 4 == 3:
+        return caller(legal, hand)
+    return ("raise", [high, low, (low + high) // 2][hand % 4])
+
+
+def act(action, amount=None):
+    move = {"type": "act", "action": action}
+    if amount is not None:
+        move["amount"] = amount
+    return json.dumps(move)
+
+
+def as_act(move):
+    """An act message for a move a strategy picked: an action, or a raise and its amount."""
+    return act(*move) if isinstance(move, tuple) else act(move)
 
 
 def play(choose=caller, **settings):
@@ -52,7 +69,7 @@ def play(choose=caller, **settings):
         messages.append(message)
         if message["type"] == "your_turn":
             move = choose(message["legal"], message["table"]["hand"])
-            assert game.human.receive(act(move)) is None
+            assert game.human.receive(as_act(move)) is None
     game = PlayGame(PlaySettings(type="start", **settings), send)
     game.play()
     return messages
@@ -63,10 +80,10 @@ def games():
     """Games at every table size, short and deep stacks, with every way of playing."""
     simple_bots = ["random", "calling", "aggressive", "random", "calling", "random", "random"]
     found = [play(choose, opponents=simple_bots[:size], chips=chips, seed=seed)
-             for choose in (caller, folder, every_third_hand_folds)
+             for choose in (caller, folder, every_third_hand_folds, raiser)
              for size in range(1, 8) for chips in (4, 20) for seed in range(3)]
-    found += [play(caller, opponents=[bot, "random"], chips=30, seed=seed)
-              for bot in AGENTS for seed in range(2)]
+    found += [play(choose, opponents=[bot, "random"], chips=30, seed=seed)
+              for choose in (caller, raiser) for bot in AGENTS for seed in range(2)]
     return found
 
 
@@ -131,10 +148,12 @@ def engine_game(choose, opponents, chips, seed):
     match = None
 
     def you(view):
-        legal = {"can_check": view.legal.can_check, "to_call": view.legal.to_call}
+        legal = {"can_check": view.legal.can_check, "to_call": view.legal.to_call,
+                 "min_raise_to": view.legal.min_raise_to, "max_raise_to": view.legal.max_raise_to}
         hand = match.hands_played + 1
         turns.append((hand, legal, [card.value + card.suit for card in view.hand]))
-        return Action(choose(legal, hand)), 0
+        move = choose(legal, hand)
+        return (Action(move[0]), move[1]) if isinstance(move, tuple) else (Action(move), 0)
     seats = [(YOU, you)] + [(f"{bot.capitalize()} {number}",
                              AGENTS[bot](random.Random(rng.random())))
                             for number, bot in enumerate(opponents, start=2)]
@@ -187,6 +206,9 @@ def reported_game(messages):
                               "random"], 40, 3),
     (caller, ["tuned", "strength", "tight"], 30, 4),
     (every_third_hand_folds, OPPONENTS, 100, 5),
+    (raiser, ["random"], 20, 6),
+    (raiser, ["calling", "strength", "tight", "random"], 50, 13),
+    (raiser, OPPONENTS, 100, 8),
 ])
 def test_the_messages_match_what_the_engine_did(choose, opponents, chips, seed):
     reported = reported_game(play(choose, opponents=opponents, chips=chips, seed=seed))
@@ -204,7 +226,7 @@ def test_messages_come_in_order_with_your_move_right_after_your_turn(games):
 
 
 def test_your_turn_changes_nothing_on_the_table_and_says_what_you_can_do(games):
-    seen = set()
+    seen, raises = set(), set()
     for messages in games:
         for before, message in zip(messages, messages[1:]):
             if message["type"] != "your_turn":
@@ -218,7 +240,17 @@ def test_your_turn_changes_nothing_on_the_table_and_says_what_you_can_do(games):
             assert min(to_match, you["chips"]) <= legal["to_call"] <= you["chips"]
             assert you["chips"] > 0 and not you["folded"]
             seen.add((legal["can_check"], legal["to_call"] == you["chips"]))
+            low, high = legal["min_raise_to"], legal["max_raise_to"]
+            if low is None:
+                raises.add("none")
+                assert high is None
+            else:
+                # The most is always all-in, and the least is more than anyone has bet.
+                assert high == you["chips"] + you["bet"]
+                assert to_match + you["bet"] < low <= high
+                raises.add("only all-in" if low == high else "a range")
     assert seen == {(True, False), (False, False), (False, True)}
+    assert raises == {"none", "only all-in", "a range"}
 
 
 def test_no_chips_appear_or_vanish(games):
@@ -286,12 +318,23 @@ def a_turn(legal, *replies):
     Returns the move and what it answered each reply with."""
     answers = []
     human = HumanAgent(lambda told: answers.extend(human.receive(reply) for reply in replies))
-    view = SimpleNamespace(legal=SimpleNamespace(**legal, can_call=legal["to_call"] > 0))
-    return human(view), answers
+    return human(view_with(legal)), answers
+
+
+def view_with(legal):
+    """A stand-in for a TableView, with only the legal moves HumanAgent reads."""
+    legal = {"min_raise_to": None, "max_raise_to": None, **legal}
+    return SimpleNamespace(legal=SimpleNamespace(**legal, can_call=legal["to_call"] > 0,
+                                                 can_raise=legal["min_raise_to"] is not None))
 
 
 FACING_A_BET = {"can_check": False, "to_call": 4}
 NOTHING_TO_CALL = {"can_check": True, "to_call": 0}
+# Raising to 8 to 96, or with nothing to call, betting.
+RAISE_OPEN = {**FACING_A_BET, "min_raise_to": 8, "max_raise_to": 96}
+BET_OPEN = {**NOTHING_TO_CALL, "min_raise_to": 2, "max_raise_to": 50}
+# Too short for a full raise, so the only one is all-in.
+ONLY_ALL_IN = {**FACING_A_BET, "min_raise_to": 7, "max_raise_to": 7}
 
 
 @pytest.mark.parametrize("legal, action", [
@@ -313,9 +356,15 @@ def test_an_illegal_move_gets_an_error_and_it_keeps_waiting(legal, action, probl
 
 @pytest.mark.parametrize("text, problem", [
     ("not json", "Invalid JSON"),
-    ('{"type": "act", "action": "raise", "amount": 40}',
-     "action: Input should be 'fold', 'check' or 'call'; amount"),
+    ('{"type": "act", "action": "bet", "amount": 40}',
+     "action: Input should be 'fold', 'check', 'call' or 'raise'"),
     ('{"type": "act"}', "action: Field required"),
+    ('{"type": "act", "action": "raise"}', "amount: a raise needs the total to raise to"),
+    ('{"type": "act", "action": "call", "amount": 4}', "amount: only a raise has one, not a call"),
+    ('{"type": "act", "action": "fold", "amount": 0}', "amount: only a raise has one, not a fold"),
+    ('{"type": "act", "action": "raise", "amount": "40"}', "amount: Input should be"),
+    ('{"type": "act", "action": "raise", "amount": 40.0}', "amount: Input should be"),
+    ('{"type": "act", "action": "raise", "amount": true}', "amount: Input should be"),
     ('{"type": "start"}', "type: Input should be 'act'"),
     ('{"type": "act", "action": "Call"}', "action"),
     ('{"type": "act", "action": "call", "seed": 7}', "seed: Extra inputs"),
@@ -325,6 +374,32 @@ def test_a_message_that_is_not_a_move_gets_an_error(text, problem):
     assert move == (Action.CALL, 0)
     assert problem in answers[0]
     assert answers[1] is None
+
+
+@pytest.mark.parametrize("legal, amount", [
+    (RAISE_OPEN, 8), (RAISE_OPEN, 50), (RAISE_OPEN, 96),
+    (BET_OPEN, 2), (BET_OPEN, 50),
+    (ONLY_ALL_IN, 7),
+])
+def test_a_raise_to_any_total_in_the_range_goes_to_the_match(legal, amount):
+    assert a_turn(legal, act("raise", amount)) == ((Action.RAISE, amount), [None])
+
+
+@pytest.mark.parametrize("legal, amount, problem", [
+    (RAISE_OPEN, 7, "you can raise to 8 to 96, not 7"),
+    (RAISE_OPEN, 97, "you can raise to 8 to 96, not 97"),
+    (RAISE_OPEN, 4, "you can raise to 8 to 96, not 4"),
+    (RAISE_OPEN, 0, "you can raise to 8 to 96, not 0"),
+    (RAISE_OPEN, -8, "you can raise to 8 to 96, not -8"),
+    (BET_OPEN, 1, "you can raise to 2 to 50, not 1"),
+    (ONLY_ALL_IN, 6, "you can only raise all-in, to 7"),
+    (ONLY_ALL_IN, 8, "you can only raise all-in, to 7"),
+    (FACING_A_BET, 8, "you can't raise now"),
+    (NOTHING_TO_CALL, 2, "you can't raise now"),
+])
+def test_a_raise_outside_the_range_gets_an_error_and_it_keeps_waiting(legal, amount, problem):
+    move, answers = a_turn(legal, act("raise", amount), act("fold"))
+    assert (move, answers) == ((Action.FOLD, 0), [problem, None])
 
 
 def test_a_move_when_it_is_not_your_turn_gets_an_error():
@@ -337,14 +412,14 @@ def test_a_move_when_it_is_not_your_turn_gets_an_error():
 def test_leaving_ends_the_wait_for_a_move():
     human = HumanAgent(lambda legal: threading.Timer(0.1, human.leave).start())
     with pytest.raises(PlayerLeft):
-        human(SimpleNamespace(legal=SimpleNamespace(**FACING_A_BET, can_call=True)))
+        human(view_with(FACING_A_BET))
 
 
 def test_once_left_the_next_turn_ends_the_game():
     human = HumanAgent(lambda legal: None)
     human.leave()
     with pytest.raises(PlayerLeft):
-        human(SimpleNamespace(legal=SimpleNamespace(**FACING_A_BET, can_call=True)))
+        human(view_with(FACING_A_BET))
 
 
 @pytest.fixture
@@ -376,7 +451,7 @@ def play_over_a_socket(address, start, choose=caller, first_try=None):
                 legal, hand = message["legal"], message["table"]["hand"]
                 if first_try:
                     browser.send(first_try(legal))
-                browser.send(act(choose(legal, hand)))
+                browser.send(as_act(choose(legal, hand)))
 
 
 def test_the_socket_plays_a_game_and_closes_normally(address):
@@ -397,6 +472,35 @@ def test_an_illegal_move_gets_an_error_without_ending_the_game(address):
                       for legal in turns]
     assert {legal["can_check"] for legal in turns} == {True, False}
     assert messages == play(caller, **SHORT_GAME)
+
+
+def test_raises_over_the_socket_play_out_as_on_the_engine(address):
+    start = {"opponents": ["tuned", "random", "calling"], "chips": 40, "seed": 9}
+    messages, errors = play_over_a_socket(address, start, raiser)
+    assert errors == []
+    assert {message["action"] for message in messages
+            if message["type"] == "action" and message["name"] == YOU} >= {"raise"}
+    assert messages == play(raiser, **start)
+
+
+def test_a_raise_to_a_total_out_of_range_gets_an_error_without_ending_the_game(address):
+    def too_little(legal):
+        low = legal["min_raise_to"]
+        return act("raise", (low or 3) - 1)
+    messages, errors = play_over_a_socket(address, SHORT_GAME, raiser, too_little)
+    turns = [message["legal"] for message in messages if message["type"] == "your_turn"]
+    expected = []
+    for legal in turns:
+        low, high = legal["min_raise_to"], legal["max_raise_to"]
+        if low is None:
+            expected.append("you can't raise now")
+        elif low == high:
+            expected.append(f"you can only raise all-in, to {high}")
+        else:
+            expected.append(f"you can raise to {low} to {high}, not {low - 1}")
+    assert errors == expected
+    assert len(set(errors)) >= 3
+    assert messages == play(raiser, **SHORT_GAME)
 
 
 def test_a_binary_frame_gets_an_error_without_ending_the_game(address):
@@ -573,7 +677,7 @@ def test_the_browser_going_while_its_move_is_answered_just_ends_the_game(gone):
     human = HumanAgent(lambda legal: None)
     asyncio.run(pass_moves(ClosingSocket(act("call"), gone), human))
     with pytest.raises(PlayerLeft):
-        human(SimpleNamespace(legal=SimpleNamespace(**FACING_A_BET, can_call=True)))
+        human(view_with(FACING_A_BET))
 
 
 def test_a_crash_reading_moves_is_reported_and_ends_the_game(caplog, monkeypatch, finished):

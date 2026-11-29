@@ -171,23 +171,18 @@ test('says what you did as you would say it', () => {
   const lines = PLAYING.flatMap(
     (_, index) =>
       handLog(PLAYING, index)?.streets.flatMap((street) =>
-        street.lines.filter((line) => line.name === 'You' && line.latest).map((line) => line.text),
+        street.lines.filter((line) => line.latest),
       ) ?? [],
   )
-  expect(new Set(lines)).toEqual(
-    new Set([
-      'post a small blind of 1',
-      'post a big blind of 2',
-      'call 2',
-      'call 4',
-      'check',
-      'fold',
-      'show',
-      'win 6',
-      'call 3',
-      'are out, in 2nd place',
-    ]),
+  const yours = lines.filter((line) => line.name === 'You').map((line) => line.text)
+  expect(new Set(yours.map((text) => text.split(' ')[0]))).toEqual(
+    new Set(['post', 'call', 'raise', 'bet', 'check', 'fold', 'show', 'win', 'are']),
   )
+  expect(yours).toContain('raise to 4')
+  expect(yours).toContain('bet 2')
+  expect(yours).toContain('are out, in 2nd place')
   // Everyone else is spoken of as before.
-  expect(written(handLog(PLAYING, 4))[0]).toContain('Random 2 raises to 4: 8')
+  for (const { name, text } of lines.filter((line) => line.name !== 'You')) {
+    expect(`${name} ${text} `).toMatch(/ (posts|calls|raises|bets|checks|folds|shows|wins|is) /)
+  }
 })

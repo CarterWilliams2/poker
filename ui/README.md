@@ -68,8 +68,9 @@ The bots' moves play back at the same pace as watching, and the same playback bu
 - **Fold**, any time.
 - **Check**, when there's nothing to call.
 - **Call** and the amount, when there's a bet to call. It says **all in** when calling takes every chip you have.
+- A bet or raise, when one is open to you. Pick the total with the slider or type it in the box, then press the button beside them. It says **Bet** when nobody has bet yet this betting round, and **Raise to** otherwise, counting the blinds as bets. Both are limited to the totals the engine allows: at least a full raise, and at most all-in, when the button says **All in**. An amount outside that range can't be sent, and leaving the box brings it back in range. When you're too short for a full raise, the only raise is all-in, so there's just an **All in** button.
 
-Raising isn't there yet. The game goes straight on from one hand to the next, and ends when you run out of chips or have all of them. The line above the table then says where you finished.
+The game goes straight on from one hand to the next, and ends when you run out of chips or have all of them. The line above the table then says where you finished.
 
 The page plays over `ws://127.0.0.1:8000/ws/play`. You can play from the terminal too, from the repo root:
 
@@ -77,7 +78,7 @@ The page plays over `ws://127.0.0.1:8000/ws/play`. You can play from the termina
 .venv/bin/python -m websockets ws://127.0.0.1:8000/ws/play
 ```
 
-Type `{"type": "start", "seed": 7}` and press Enter. After each `your_turn` line, type a move such as `{"type": "act", "action": "call"}`. A move you can't make, like checking when there's a bet, gets an `error` line, and the game waits for another. [`PROTOCOL.md`](PROTOCOL.md) describes the messages. Pressing Ctrl-D leaves, which ends the game.
+Type `{"type": "start", "seed": 7}` and press Enter. After each `your_turn` line, type a move such as `{"type": "act", "action": "call"}` or `{"type": "act", "action": "raise", "amount": 8}`. A move you can't make, like checking when there's a bet, gets an `error` line, and the game waits for another. [`PROTOCOL.md`](PROTOCOL.md) describes the messages. Pressing Ctrl-D leaves, which ends the game.
 
 ## Review the table
 
