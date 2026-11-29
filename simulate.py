@@ -1,4 +1,5 @@
 import argparse
+import os
 import random
 from contextlib import nullcontext
 # The UI imports AGENTS from this module, so keep it importable from here.
@@ -26,6 +27,10 @@ def main():
     parser.add_argument("--max-hands", type=int, default=1000,
                         help="hands before a game goes to the chip leader (default 1000)")
     parser.add_argument("--seed", type=int, default=None, help="seed for repeatable results")
+    parser.add_argument("--workers", type=int, default=None,
+                        help=f"play games or deals in this many processes, each with its own "
+                             f"seed, so any count gives the same results, though not the same as "
+                             f"without --workers (this machine has {os.cpu_count()} cores)")
     parser.add_argument("--history", metavar="FILE",
                         help="save every hand to FILE as JSON lines (format in hand_history.py)")
     args = parser.parse_args()
@@ -37,9 +42,13 @@ def main():
         parser.error("--games must be at least 1")
     if args.hands is not None and args.hands < 1:
         parser.error("--hands must be at least 1")
+    if args.workers is not None and args.workers < 1:
+        parser.error("--workers must be at least 1")
 
     rng = random.Random(args.seed)
-    seats = [(f"{kind.capitalize()} {i + 1}", AGENTS[kind](random.Random(rng.random())))
+    # With workers, seats hold each bot's builder, so every game or deal builds its own.
+    seats = [(f"{kind.capitalize()} {i + 1}",
+              AGENTS[kind] if args.workers else AGENTS[kind](random.Random(rng.random())))
              for i, kind in enumerate(kinds)]
     deck_rng = random.Random(rng.random())
     history_file = (open(args.history, "w", encoding="utf-8", newline="\n") if args.history
@@ -59,7 +68,8 @@ def count_wins(seats, args, rng, history):
             print(f"  {number}/{args.games} games played", flush=True)
 
     simulation = Simulation(seats, args.chips, small_blind=1, big_blind=2,
-                            max_hands=args.max_hands, rng=rng, history=history)
+                            max_hands=args.max_hands, rng=rng, history=history,
+                            workers=args.workers)
     results = simulation.run(args.games, on_game)
 
     print(f"\n{results.games} games, {results.hands} hands, {results.draws} draws\n")
@@ -74,7 +84,8 @@ def measure_chips(seats, args, rng, history):
             print(f"  {number}/{args.hands} deals played", flush=True)
 
     simulation = CashSimulation(seats, args.chips, small_blind=1, big_blind=2,
-                                duplicate=not args.no_duplicate, rng=rng, history=history)
+                                duplicate=not args.no_duplicate, rng=rng, history=history,
+                                workers=args.workers)
     results = simulation.run(args.hands, on_deal)
 
     print(f"\n{args.hands} deals, {results.hands} hands, stacks of {args.chips} reset every hand\n")

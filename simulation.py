@@ -1,11 +1,99 @@
 import math
+import multiprocessing
+import pickle
 import random
 import statistics
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Iterable, Iterator
 from agent import Agent
 from hand_history import HandHistoryWriter
 from match import Match
+
+# A function building an agent from its own random source, like the ones in agents.AGENTS.
+Builder = Callable[[random.Random], Agent]
+
+@contextmanager
+def worker_pool(workers: int):
+    """A pool of worker processes for the length of a with block, or None for one worker,
+    which means playing in this process. Workers are started with spawn on every platform, as
+    macOS does by default. On Ctrl-C or any error, the work still queued is dropped before
+    waiting for what's running, then the error carries on, so it stops in seconds."""
+    if workers == 1:
+        yield None
+        return
+    pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
+    try:
+        yield pool
+    except BaseException:
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
+
+def _check_workers(workers: int | None, seats: list[tuple[str, Builder]]):
+    """With workers, checks every seat holds a builder, and that the builders can be sent to
+    worker processes when there's more than one."""
+    if workers is None:
+        return
+    if workers < 1:
+        raise ValueError(f"workers must be at least 1, got {workers}.")
+    for name, build in seats:
+        try:
+            agent = build(random.Random(0))
+        except Exception as error:
+            raise TypeError(f"With workers, each seat needs a function building its agent from a "
+                            f"random.Random, like agents.AGENTS['random'], but {name}'s failed "
+                            f"or was an agent.") from error
+        if not callable(agent):
+            raise TypeError(f"With workers, {name}'s builder returned {agent!r}, not an agent.")
+    if workers > 1:
+        try:
+            pickle.dumps(seats)
+        except Exception as error:
+            raise TypeError("With more than one worker, seat builders must be picklable: functions "
+                            "defined at the top of a module, classes or functools.partial of one, "
+                            "not lambdas or nested functions.") from error
+
+# The most games or deals a worker is sent at once. A game is often hundreds of hands, so it's
+# worth sending alone. A deal is a hand from each seat, so deals go in twenties: big enough that
+# sending them costs little, and small enough that Ctrl-C waits a fraction of a second.
+GAMES_A_JOB = 1
+DEALS_A_JOB = 20
+
+def _unit_seeds(rng: random.Random, count: int):
+    return [rng.getrandbits(64) for _ in range(count)]
+
+def _built(seats: list[tuple[str, Builder]], seed: int):
+    """Every seat's agent for one game or deal, built from that unit's seed in seat order,
+    and the deck's random source."""
+    rng = random.Random(seed)
+    agents = [(name, build(random.Random(rng.getrandbits(64)))) for name, build in seats]
+    return agents, random.Random(rng.getrandbits(64))
+
+def _jobs(seeds: list[int], workers: int, most: int):
+    """Splits the units into (first unit's index, seeds) jobs. Every unit is played the same
+    whichever job it's in, so the split only affects speed. In this process it's one unit a
+    job, so progress is reported as it goes. With workers it's about eight jobs a worker, so
+    they share the load, but at most most units, so Ctrl-C only waits for short jobs."""
+    size = 1 if workers == 1 else min(most, max(1, math.ceil(len(seeds) / (8 * workers))))
+    return [(first, tuple(seeds[first:first + size])) for first in range(0, len(seeds), size)]
+
+def _in_order(pool: ProcessPoolExecutor | None, play: Callable, jobs: Iterable) -> Iterator:
+    """Each job's result in job order, played by the pool, or here one job at a time."""
+    if pool is None:
+        for job in jobs:
+            yield play(job)
+        return
+    futures = [pool.submit(play, job) for job in jobs]
+    for future in futures:
+        yield future.result()
+
+def _replay(history: HandHistoryWriter | None, events: list | None):
+    if history is not None:
+        for event in events:
+            history(event)
 
 @dataclass
 class AgentRecord:
@@ -46,13 +134,24 @@ class Simulation:
 
     history, if given, saves every game to it: a match line, its hands, and a match_over line,
     one game after another in the order they're played (see hand_history).
+
+    workers plays games in that many processes. By default, None, the agents and the deck's
+    random source carry on from one game to the next, as they always have. Given a number,
+    seats hold builders instead of agents, like agents.AGENTS["random"], and every game gets
+    its own seed from rng, which builds that game's agents and deck. Games are then independent,
+    so any number of workers gives exactly the same results and history, but not the same as
+    workers=None with the same seed. workers=1 plays that way in this process. on_game is still
+    called in game order, but with None for the match, which was played elsewhere.
     """
 
-    def __init__(self, seats: list[tuple[str, Agent]], starting_chips: int,
-                 small_blind: int, big_blind: int, max_hands: int | None = None,
-                 rng: random.Random | None = None, history: HandHistoryWriter | None = None):
+    def __init__(self, seats: list[tuple[str, Agent]] | list[tuple[str, Builder]],
+                 starting_chips: int, small_blind: int, big_blind: int,
+                 max_hands: int | None = None, rng: random.Random | None = None,
+                 history: HandHistoryWriter | None = None, workers: int | None = None):
         # Building one match up front checks the seats the same way every game will.
         Match(seats, starting_chips, small_blind, big_blind)
+        _check_workers(workers, seats)
+        self._workers = workers
         self._seats = seats
         self._starting_chips = starting_chips
         self._small_blind = small_blind
@@ -61,8 +160,10 @@ class Simulation:
         self._rng = rng or random.Random()
         self._history = history
 
-    def run(self, games: int, on_game: Callable[[int, Match], None] | None = None):
+    def run(self, games: int, on_game: Callable[[int, Match | None], None] | None = None):
         results = SimulationResults({name: AgentRecord() for name, _ in self._seats})
+        if self._workers is not None:
+            return self._run_independent(games, on_game, results)
         for number in range(games):
             shift = number % len(self._seats)
             seats = self._seats[shift:] + self._seats[:shift]
@@ -72,17 +173,70 @@ class Simulation:
             match = Match(seats, self._starting_chips, self._small_blind, self._big_blind,
                           rng=self._rng, on_event=self._history)
             standings = match.run(self._max_hands)
-            results.games += 1
-            results.hands += match.hands_played
-            for place, player in enumerate(standings, start=1):
-                results.records[player.name].places.append(place)
-            if len(standings) > 1 and standings[0].chips == standings[1].chips:
-                results.draws += 1
-            else:
-                results.records[standings[0].name].wins += 1
+            _add_game(results, [(p.name, p.chips) for p in standings], match.hands_played)
             if on_game:
                 on_game(number + 1, match)
         return results
+
+    def _run_independent(self, games: int, on_game: Callable[[int, None], None] | None,
+                         results: SimulationResults):
+        seeds = _unit_seeds(self._rng, games)
+        jobs = [_Games(self._seats, self._starting_chips, self._small_blind, self._big_blind,
+                       self._max_hands, first, job_seeds, self._history is not None)
+                for first, job_seeds in _jobs(seeds, self._workers, GAMES_A_JOB)]
+        number = 0
+        with worker_pool(self._workers) as pool:
+            for played in _in_order(pool, _play_games, jobs):
+                for names, standings, hands, events in played:
+                    number += 1
+                    if self._history is not None:
+                        self._history.start_match(names, self._starting_chips, self._small_blind,
+                                                  self._big_blind, self._max_hands)
+                    _replay(self._history, events)
+                    _add_game(results, standings, hands)
+                    if on_game:
+                        on_game(number, None)
+        return results
+
+def _add_game(results: SimulationResults, standings: list[tuple[str, int]], hands: int):
+    """Counts one game, from its standings as (name, chips) pairs, first to last."""
+    results.games += 1
+    results.hands += hands
+    for place, (name, _) in enumerate(standings, start=1):
+        results.records[name].places.append(place)
+    if len(standings) > 1 and standings[0][1] == standings[1][1]:
+        results.draws += 1
+    else:
+        results.records[standings[0][0]].wins += 1
+
+@dataclass(frozen=True)
+class _Games:
+    """A run of independent games for a worker, numbered from first, one seed each."""
+    seats: list[tuple[str, Builder]]
+    starting_chips: int
+    small_blind: int
+    big_blind: int
+    max_hands: int | None
+    first: int
+    seeds: tuple[int, ...]
+    record: bool
+
+def _play_games(job: _Games):
+    """Plays a _Games and returns each game's seating, standings as (name, chips), hands
+    played, and events if they're being recorded. Workers run this, and so does Simulation
+    itself with one worker, so both give the same."""
+    played = []
+    for offset, seed in enumerate(job.seeds):
+        agents, deck = _built(job.seats, seed)
+        shift = (job.first + offset) % len(agents)
+        seats = agents[shift:] + agents[:shift]
+        events = [] if job.record else None
+        match = Match(seats, job.starting_chips, job.small_blind, job.big_blind, rng=deck,
+                      on_event=events.append if job.record else None)
+        standings = match.run(job.max_hands)
+        played.append(([name for name, _ in seats], [(p.name, p.chips) for p in standings],
+                       match.hands_played, events))
+    return played
 
 @dataclass
 class ChipRecord:
@@ -124,13 +278,21 @@ class CashSimulation:
     {"deal": n}, so the replays of one deal can be matched up, then a hand line and a busted
     line for anyone who lost their stack. There's no match_over line, since the match is only
     played for one hand (see hand_history).
+
+    workers plays deals in that many processes, the same way as Simulation's workers: by
+    default the agents carry on from one deal to the next, and given a number, seats hold
+    builders and each deal gets its own seed for its agents and deck. One deal's replays share
+    its agents and cards. Any number of workers gives exactly the same results and history.
     """
 
-    def __init__(self, seats: list[tuple[str, Agent]], starting_chips: int,
-                 small_blind: int, big_blind: int, duplicate: bool = True,
-                 rng: random.Random | None = None, history: HandHistoryWriter | None = None):
+    def __init__(self, seats: list[tuple[str, Agent]] | list[tuple[str, Builder]],
+                 starting_chips: int, small_blind: int, big_blind: int, duplicate: bool = True,
+                 rng: random.Random | None = None, history: HandHistoryWriter | None = None,
+                 workers: int | None = None):
         # Checks the seats the same way every hand will.
         Match(seats, starting_chips, small_blind, big_blind)
+        _check_workers(workers, seats)
+        self._workers = workers
         self._seats = seats
         self._starting_chips = starting_chips
         self._small_blind = small_blind
@@ -141,6 +303,8 @@ class CashSimulation:
 
     def run(self, deals: int, on_deal: Callable[[int], None] | None = None):
         results = CashResults({name: ChipRecord() for name, _ in self._seats})
+        if self._workers is not None:
+            return self._run_independent(deals, on_deal, results)
         count = len(self._seats)
         for number in range(deals):
             # Every replay of a deal shuffles with the same seed, so gets the same cards.
@@ -164,3 +328,65 @@ class CashSimulation:
             if on_deal:
                 on_deal(number + 1)
         return results
+
+    def _run_independent(self, deals: int, on_deal: Callable[[int], None] | None,
+                         results: CashResults):
+        seeds = _unit_seeds(self._rng, deals)
+        jobs = [_Deals(self._seats, self._starting_chips, self._small_blind, self._big_blind,
+                       self._duplicate, first, job_seeds, self._history is not None)
+                for first, job_seeds in _jobs(seeds, self._workers, DEALS_A_JOB)]
+        number = 0
+        with worker_pool(self._workers) as pool:
+            for played in _in_order(pool, _play_deals, jobs):
+                for won, matches in played:
+                    number += 1
+                    for names, events in matches:
+                        if self._history is not None:
+                            self._history.start_match(names, self._starting_chips,
+                                                      self._small_blind, self._big_blind,
+                                                      max_hands=1, info={"deal": number})
+                        _replay(self._history, events)
+                    results.hands += len(matches)
+                    for name, chips in won.items():
+                        results.records[name].deals.append(chips / self._big_blind / len(matches))
+                    if on_deal:
+                        on_deal(number)
+        return results
+
+@dataclass(frozen=True)
+class _Deals:
+    """A run of independent deals for a worker, numbered from first, one seed each."""
+    seats: list[tuple[str, Builder]]
+    starting_chips: int
+    small_blind: int
+    big_blind: int
+    duplicate: bool
+    first: int
+    seeds: tuple[int, ...]
+    record: bool
+
+def _play_deals(job: _Deals):
+    """Plays a _Deals and returns each deal's chips won by name, and each of its hands' seating
+    and events if they're being recorded. Workers run this, and so does CashSimulation itself
+    with one worker, so both give the same."""
+    count = len(job.seats)
+    played = []
+    for offset, seed in enumerate(job.seeds):
+        agents, deck = _built(job.seats, seed)
+        # Every replay of a deal shuffles with the same seed, so gets the same cards.
+        deck_seed = deck.getrandbits(64)
+        shifts = range(count) if job.duplicate else [(job.first + offset) % count]
+        won = {name: 0 for name, _ in job.seats}
+        matches = []
+        for shift in shifts:
+            seats = agents[shift:] + agents[:shift]
+            events = [] if job.record else None
+            match = Match(seats, job.starting_chips, job.small_blind, job.big_blind,
+                          rng=random.Random(deck_seed),
+                          on_event=events.append if job.record else None)
+            match.play_hand()
+            for player in match.players:
+                won[player.name] += player.chips - job.starting_chips
+            matches.append(([name for name, _ in seats], events))
+        played.append((won, matches))
+    return played
