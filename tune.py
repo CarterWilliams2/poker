@@ -1,8 +1,9 @@
 import argparse
+import functools
+import os
 import random
 from agents import AGENTS
-from hand_strength_agent import HandStrengthAgent
-from tuning import Parameter, Tuner
+from tuning import Parameter, Tuner, make_strength_agent
 
 DEFAULTS = {"preflop_raise": 10, "preflop_call": 7, "postflop_raise": 0.75,
             "call_margin": 0.0, "raise_size": 1.0, "raiser_floor": -1}
@@ -38,10 +39,14 @@ def main():
                         help=f"pool opponents besides the agent itself (default all: "
                              f"{', '.join(sorted(OPPONENTS))}); pass none for head-to-head only")
     parser.add_argument("--seed", type=int, default=None, help="seed for repeatable results")
+    parser.add_argument("--workers", type=int, default=1,
+                        help=f"processes playing trials at once; any number gives the same "
+                             f"results (default 1; this machine has {os.cpu_count()} cores)")
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
 
-    def make_agent(settings, rng):
-        return HandStrengthAgent(rng, samples=args.samples, **settings)
+    make_agent = functools.partial(make_strength_agent, samples=args.samples)
 
     def on_trial(trial):
         change = ", ".join(f"{name}={value}" for name, value in trial.settings.items()
@@ -54,15 +59,16 @@ def main():
 
     best_so_far = dict(DEFAULTS)
     opponents = {name: OPPONENTS[name] for name in args.opponents}
-    tuner = Tuner(make_agent, PARAMETERS, args.deals, opponents, rng=random.Random(args.seed))
+    tuner = Tuner(make_agent, PARAMETERS, args.deals, opponents, rng=random.Random(args.seed),
+                  workers=args.workers)
     print(f"Tuning from {DEFAULTS} against itself and {', '.join(opponents) or 'nobody else'}")
     tuned = tuner.tune(DEFAULTS, args.rounds, on_trial)
 
     print(f"\nTuned settings: {tuned}")
     if tuned != DEFAULTS:
         check = Tuner(make_agent, PARAMETERS, args.check_deals, opponents,
-                      rng=random.Random(None if args.seed is None else args.seed + 1)
-                      ).compare(0, tuned, DEFAULTS)
+                      rng=random.Random(None if args.seed is None else args.seed + 1),
+                      workers=args.workers).compare(0, tuned, DEFAULTS)
         print(f"Against the defaults over {args.check_deals} fresh deals: "
               f"{check.bb_per_100:+.1f} ± {check.margin:.1f} bb/100 ({breakdown(check)})")
 

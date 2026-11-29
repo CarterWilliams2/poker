@@ -1,12 +1,13 @@
+import functools
 import itertools
 import math
 import random
 from card import Card
 from game import Action, Street
-from hand_evaluator import VALUE_RANKS, evaluate
+from hand_evaluator import CODE_SUITS, VALUE_RANKS, card_code, score_codes
 from table_view import TableView
 
-SUITS = ["H", "D", "C", "S"]
+_VALUES = list(VALUE_RANKS)
 
 # Found by tune.py against itself and a random, calling and aggressive agent
 # (python3 tune.py --rounds 8 --deals 2000 --seed 1). Over 10,000 fresh duplicate deals they
@@ -46,32 +47,48 @@ def equity(hand: list[Card], board: list[Card], opponents: int, samples: int,
     starting hands with a Chen score of at least raiser_floor, since they raised before the
     flop. A floor of -1 lets them hold anything.
     """
-    seen = {(card.value, card.suit) for card in hand + board}
-    unseen = [Card(value, suit) for value in VALUE_RANKS for suit in SUITS
-              if (value, suit) not in seen]
+    # Cards are numbered by card_code and scored by score_codes, which is much faster than
+    # Card objects and evaluate. The unseen cards stay in a fresh deck's order, so every draw
+    # from rng picks the same cards it did when this worked on Card objects.
+    mine = [card_code(card) for card in hand]
+    known = [card_code(card) for card in board]
+    seen = set(mine + known)
+    unseen = [code for code in range(52) if code not in seen]
     to_come = 5 - len(board)
     in_range = []
     if raisers and raiser_floor > -1:
-        in_range = [pair for pair in itertools.combinations(unseen, 2)
-                    if chen_score(list(pair)) >= raiser_floor]
+        in_range = [pair for pair in _pairs_from(raiser_floor)
+                    if pair[0] not in seen and pair[1] not in seen]
+    count = 2 * opponents + to_come
+    # With the whole board out, this hand's score is the same in every sample.
+    fixed = score_codes(mine + known) if not to_come else None
     total = 0.0
     for _ in range(samples):
         if in_range:
-            dealt = _deal_with_ranges(unseen, in_range, raisers, 2 * opponents + to_come, rng)
+            dealt = _deal_with_ranges(unseen, in_range, raisers, count, rng)
         else:
-            dealt = rng.sample(unseen, 2 * opponents + to_come)
-        final_board = board + dealt[:to_come]
-        mine = evaluate(hand + final_board)
-        best = max(evaluate(dealt[i:i + 2] + final_board)
-                   for i in range(to_come, len(dealt), 2))
-        total += 1.0 if mine > best else 0.5 if mine == best else 0.0
+            dealt = rng.sample(unseen, count)
+        final_board = known + dealt[:to_come]
+        score = fixed if fixed is not None else score_codes(mine + final_board)
+        best = max(score_codes(dealt[i:i + 2] + final_board) for i in range(to_come, count, 2))
+        total += 1.0 if score > best else 0.5 if score == best else 0.0
     return total / samples
 
-def _deal_with_ranges(unseen: list[Card], in_range: list[tuple[Card, Card]], raisers: int,
+# Every starting hand as a pair of card codes, in itertools.combinations order over a fresh
+# deck, with its Chen score.
+_ALL_PAIRS = [(pair, chen_score([Card(_VALUES[a >> 2], CODE_SUITS[a & 3]) for a in pair]))
+              for pair in itertools.combinations(range(52), 2)]
+
+@functools.cache
+def _pairs_from(floor: int):
+    """The starting hands with a Chen score of at least floor, in the order above."""
+    return [pair for pair, score in _ALL_PAIRS if score >= floor]
+
+def _deal_with_ranges(unseen: list[int], in_range: list[tuple[int, int]], raisers: int,
                       count: int, rng: random.Random):
     """Deals count cards like rng.sample would, laid out as the rest of the board followed by
     two cards per opponent, but with the last raisers pairs drawn from in_range."""
-    taken: list[Card] = []
+    taken: list[int] = []
     for _ in range(raisers):
         for _ in range(RANGE_TRIES):
             pair = rng.choice(in_range)

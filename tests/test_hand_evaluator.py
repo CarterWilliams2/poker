@@ -2,7 +2,9 @@ import random
 from itertools import combinations
 import pytest
 from card import Card
-from hand_evaluator import HandRank, VALUE_RANKS, best_five, evaluate, hand_name, score_five
+from deck import Deck
+from hand_evaluator import (HandRank, VALUE_RANKS, best_five, card_code, evaluate, hand_name,
+                            packed_score, score_codes, score_five)
 from conftest import cards
 
 
@@ -150,3 +152,49 @@ def test_best_five_scores_the_same_as_evaluate():
 ])
 def test_hand_name(rank, name):
     assert hand_name((rank, 14)) == name
+
+
+# score_codes, the faster scorer equity uses.
+
+def codes(text):
+    return [card_code(card) for card in cards(text)]
+
+
+def test_card_codes_follow_a_fresh_decks_order():
+    assert [card_code(card) for card in Deck()._cards] == list(range(52))
+    assert card_code(Card("2", "H")) == 0 and card_code(Card("A", "S")) == 51
+
+
+@pytest.mark.parametrize("text", [
+    "AS KS QS JS 10S 2D 3C",    # royal flush
+    "AH 2H 3H 4H 5H KD KC",     # the wheel as a straight flush beats the trips beside it
+    "9C 9D 9H 9S KD KC 2H",     # quads, with the best kicker from a pair
+    "7C 7D 7H 4S 4D 4C 2H",     # two sets of trips make a full house
+    "QC QD QH 9S 9D 5C 5H",     # trips and two pairs
+    "2H 5H 9H JH KH AH 3D",     # six hearts: the top five count
+    "AS 2D 3C 4H 5S KD QC",     # the wheel
+    "6S 7D 8C 9H 10S JD 2C",    # a seven-card run: the top straight
+    "8S 8D 8C AH KS 4D 2C",     # trips
+    "JS JD 4C 4H 2S 2D AC",     # three pairs: the third pair's rank can kick
+    "JS JD 4C 4H 2S 3D 9C",     # two pair
+    "10S 10D AC 7H 5S 3D 2C",   # a pair
+    "AS QD 9C 7H 5S 3D 2C",     # high card
+    "AS KS QS JS 9D",           # five cards
+    "AS KS QS JS 9S 9D",        # six cards
+])
+def test_score_codes_packs_the_same_score_as_evaluate(text):
+    assert score_codes(codes(text)) == packed_score(evaluate(cards(text)))
+
+
+def test_score_codes_orders_random_hands_exactly_like_evaluate():
+    rng = random.Random(0)
+    deck = Deck()._cards
+    hands = [rng.sample(range(52), rng.choice([5, 6, 7])) for _ in range(20000)]
+    scores = [evaluate([deck[code] for code in hand]) for hand in hands]
+    packed = [score_codes(hand) for hand in hands]
+    assert packed == [packed_score(score) for score in scores]
+    # Packing keeps the order and the ties, which is all equity relies on.
+    pairs = list(zip(scores, packed))
+    for (a, x), (b, y) in zip(pairs, pairs[1:]):
+        assert (a > b, a == b) == (x > y, x == y)
+    assert len({score[0] for score in scores}) == len(HandRank)
