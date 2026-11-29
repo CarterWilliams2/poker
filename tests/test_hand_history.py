@@ -97,6 +97,26 @@ def test_a_match_must_be_started_before_its_first_hand():
         game.play_hand()
 
 
+def test_each_match_must_be_started_not_just_the_first():
+    file = io.StringIO()
+    writer = HandHistoryWriter(file)
+    writer.start_match(["A", "B"], 100, 5, 10)
+    Game([Player("A", 100), Player("B", 100)], 5, 10, lambda player, game: FOLD,
+         on_event=writer).play_hand()
+    # A second game on the same writer starts again from hand 1, with no match line for it.
+    second = Game([Player("C", 50), Player("D", 50)], 1, 2, lambda player, game: FOLD,
+                  on_event=writer)
+    with pytest.raises(ValueError, match="Hand 1 doesn't follow on from match 1"):
+        second.play_hand()
+    assert [r["type"] for r in read_records(io.StringIO(file.getvalue()))] == ["match", "hand"]
+    # Started properly, it's match 2 with its own blind sizes.
+    writer.start_match(["C", "D"], 50, 1, 2)
+    Game([Player("C", 50), Player("D", 50)], 1, 2, lambda player, game: FOLD,
+         on_event=writer).play_hand()
+    last = list(read_records(io.StringIO(file.getvalue())))[-1]
+    assert (last["match"], last["hand"], last["small_blind"], last["big_blind"]) == (2, 1, 1, 2)
+
+
 def test_the_writer_passes_every_event_on_after_saving_it():
     file = io.StringIO()
     seen = []
@@ -203,6 +223,12 @@ def test_reading_skips_blank_lines_and_refuses_unknown_formats():
         list(read_records([line, newer]))
     with pytest.raises(ValueError, match="format None"):
         list(read_records(['{"type": "match"}']))
+    # True equals 1, but isn't format 1.
+    with pytest.raises(ValueError, match="format True"):
+        list(read_records(['{"type": "match", "format": true}']))
+    for not_an_object in ["[1]", '"x"', "1", "null"]:
+        with pytest.raises(ValueError, match="Line 1 isn't a JSON object"):
+            list(read_records([not_an_object]))
 
 
 def test_a_match_line_has_no_event():

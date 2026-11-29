@@ -14,7 +14,9 @@ level facts get lines of their own. Every line has:
 - "type": "match", "hand", "busted" or "match_over".
 - "format": the format version, FORMAT below. A reader should refuse a version it doesn't know.
   Adding keys keeps the version; changing or removing any bumps it.
-- "match": which match the line belongs to, counting from 1 in each file.
+- "match": which match the line belongs to, counting from 1 for each HandHistoryWriter. Use
+  one writer per file: lines from two writers in one file would repeat match numbers, so a
+  reader would merge unrelated games.
 
 Cards are strings, rank then suit: "10H", "AS", "2C". Ranks are 2-10, J, Q, K and A, and suits
 H, D, C and S. Streets are "preflop", "flop", "turn" and "river", and actions "fold", "check",
@@ -107,8 +109,9 @@ class HandHistoryWriter:
     """Writes events to a text file as hand history lines, in the format described above.
 
     Pass it as a Game or Match's on_event. Call start_match before each match's first hand,
-    which writes the match line. Each hand line is written as soon as the hand's last pot is
-    paid. If on_event is given, every event is passed on to it after being recorded, so the
+    which writes the match line, and raises ValueError if a match's hands arrive without
+    one. Each hand line is written as soon as the hand's last pot is paid. Match numbers count
+    from 1 for each writer, so use one writer per file. If on_event is given, every event is passed on to it after being recorded, so the
     writer can sit in front of another callback. The caller opens and closes the file.
     """
 
@@ -116,7 +119,9 @@ class HandHistoryWriter:
         self._file = file
         self._on_event = on_event
         self._match = 0
-        self._blind_sizes: tuple[int, int] | None = None
+        self._blind_sizes = (0, 0)
+        # The hand number the next HandStarted should have, or None before any start_match.
+        self._next_hand: int | None = None
         self._hand: dict = {}
         # Chips put in this hand that no pot has paid out yet, and each player's bet this round.
         self._unpaid = 0
@@ -129,6 +134,7 @@ class HandHistoryWriter:
         else worth keeping, as long as json can write it."""
         self._match += 1
         self._blind_sizes = (small_blind, big_blind)
+        self._next_hand = 1
         self._write({"type": "match", "format": FORMAT, "match": self._match,
                      "players": list(players), "starting_chips": starting_chips,
                      "small_blind": small_blind, "big_blind": big_blind,
@@ -147,8 +153,11 @@ class HandHistoryWriter:
 
     def _record(self, event: MatchEvent):
         if isinstance(event, HandStarted):
-            if self._blind_sizes is None:
-                raise ValueError("Call start_match before the first hand.")
+            # A hand that doesn't follow on from the last one is from a match nobody started.
+            if event.hand != self._next_hand:
+                raise ValueError(f"Hand {event.hand} doesn't follow on from match {self._match}. "
+                                 "Call start_match before each match's first hand.")
+            self._next_hand = event.hand + 1
             small, big = self._blind_sizes
             self._hand = self._line(
                 "hand", hand=event.hand, small_blind=small, big_blind=big, button=event.button,
@@ -191,14 +200,18 @@ class HandHistoryWriter:
 
 def read_records(lines: Iterable[str]) -> Iterator[dict]:
     """Reads hand history lines, from an open file or any strings, as plain dicts in file
-    order. Blank lines are skipped. Raises ValueError for a line in a format version this
-    module doesn't know."""
+    order. Blank lines are skipped. Raises ValueError for a line that isn't a JSON object, or
+    is in a format version this module doesn't know."""
     for number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
         record = json.loads(line)
-        if record.get("format") != FORMAT:
-            raise ValueError(f"Line {number} is in format {record.get('format')!r}, "
+        if not isinstance(record, dict):
+            raise ValueError(f"Line {number} isn't a JSON object.")
+        version = record.get("format")
+        # True equals 1 in Python, so check the type as well as the value.
+        if type(version) is not int or version != FORMAT:
+            raise ValueError(f"Line {number} is in format {version!r}, "
                              f"but only format {FORMAT} can be read.")
         yield record
 
