@@ -6,17 +6,25 @@ each matchup is measured in big blinds won per 100 hands (bb/100), with a 95% co
 interval. The overall score is the mean of the matchups' bb/100, each weighing the same.
 
 Every matchup has a fixed seed and deal count, and is played with CashSimulation's workers, so
-the score is exactly the same whatever the number of workers, on any machine. The suite itself
-is pinned by the tests: changing a matchup, a seed, a deal count or the stakes changes every
-score, so it means bumping SUITE_VERSION, which is in every result, so scores from different
-suites are never compared by mistake.
+the score is exactly the same whatever the number of workers, on any machine.
+
+The suite is pinned by the tests, and SUITE_VERSION is in every result, so scores from different
+suites are never compared by mistake. Changing anything that moves the scores means bumping
+SUITE_VERSION: a matchup, a seed, a deal count or the stakes, and also how any opponent plays,
+whether that's its settings in agents.py (such as TUNED_SETTINGS and TIGHT_SETTINGS), a default
+in its agent's class (such as HandStrengthAgent's preflop_call) or its code. describe_bot puts
+every opponent's agent and settings in the result, and the tests pin both those and a short
+seeded game per opponent, so such a change fails a test rather than quietly moving every score.
 """
+import functools
+import inspect
 import json
 import math
+import os
 import random
 from dataclasses import dataclass, field
 from typing import Callable
-from agents import AGENTS
+from agents import AGENTS, BOTS
 from simulation import Builder, CashSimulation
 
 SUITE_VERSION = 1
@@ -66,9 +74,11 @@ class MatchupResult:
 @dataclass(frozen=True)
 class BenchmarkResult:
     """A bot's score over the whole suite: score is the mean of its matchups' bb/100, and
-    margin the half width of a 95% interval around it."""
+    margin the half width of a 95% interval around it. suite_version is SUITE_VERSION for the
+    official suite, and None for any other, so their scores aren't mixed up."""
     bot: str
     results: tuple[MatchupResult, ...]
+    suite_version: int | None = None
 
     @property
     def score(self):
@@ -84,10 +94,12 @@ class BenchmarkResult:
         """The result as JSON, the same bytes for the same bot and suite whatever the number
         of workers, so files from different commits can be compared directly."""
         return json.dumps({
-            "suite": SUITE_VERSION, "bot": self.bot, "score": self.score, "margin": self.margin,
+            "suite": self.suite_version, "bot": self.bot, "score": self.score,
+            "margin": self.margin,
             "stakes": {"starting_chips": STARTING_CHIPS, "small_blind": SMALL_BLIND,
                        "big_blind": BIG_BLIND},
             "matchups": [{"name": r.matchup.name, "opponents": list(r.matchup.opponents),
+                          "opponent_bots": {name: describe_bot(name) for name in r.matchup.opponents},
                           "deals": r.matchup.deals, "seed": r.matchup.seed, "hands": r.hands,
                           "bb_per_100": r.bb_per_100, "margin": r.margin, "others": r.others}
                          for r in self.results],
@@ -96,7 +108,8 @@ class BenchmarkResult:
     def report(self):
         """A short table of the matchups and the overall score, for people."""
         width = max(len("Overall score"), *(len(r.matchup.name) for r in self.results))
-        lines = [f"Benchmark suite {SUITE_VERSION}: {self.bot}", "",
+        suite = f"suite {self.suite_version}" if self.suite_version else "custom suite"
+        lines = [f"Benchmark {suite}: {self.bot}", "",
                  f"{'Matchup':<{width}}  {'Deals':>6}  {'Hands':>7}  {'bb/100':>8}  "
                  f"{'95% interval':>18}"]
         for r in self.results:
@@ -120,11 +133,7 @@ def run_benchmark(bot: Builder, name: str, workers: int = 1, suite: tuple[Matchu
     result as one. With more than one, bot must be picklable: a function defined at the top of
     a module, a class or functools.partial of one, not a lambda. on_matchup is called with each
     matchup's result as it finishes, in suite order."""
-    for matchup in suite:
-        unknown = [opponent for opponent in matchup.opponents if opponent not in AGENTS]
-        if unknown:
-            raise ValueError(f"{matchup.name} has opponents that aren't in AGENTS: "
-                             f"{', '.join(unknown)}.")
+    _check_suite(suite)
     results = []
     for matchup in suite:
         seats = [(BOT_SEAT, bot)] + [(opponent, AGENTS[opponent]) for opponent in matchup.opponents]
@@ -136,4 +145,49 @@ def run_benchmark(bot: Builder, name: str, workers: int = 1, suite: tuple[Matchu
         results.append(result)
         if on_matchup:
             on_matchup(result)
-    return BenchmarkResult(name, tuple(results))
+    return BenchmarkResult(name, tuple(results), SUITE_VERSION if suite == SUITE else None)
+
+
+def _check_suite(suite: tuple[Matchup, ...]):
+    """Refuses a suite that couldn't be scored, before any of it is played."""
+    if not suite:
+        raise ValueError("A benchmark suite needs at least one matchup.")
+    for matchup in suite:
+        unknown = [opponent for opponent in matchup.opponents if opponent not in AGENTS]
+        if unknown:
+            raise ValueError(f"{matchup.name} has opponents that aren't in AGENTS: "
+                             f"{', '.join(unknown)}.")
+        if not 1 <= len(matchup.opponents) <= 7:
+            raise ValueError(f"{matchup.name} needs 1 to 7 opponents, got "
+                             f"{len(matchup.opponents)}.")
+        # With one deal there's no spread to measure, so no interval.
+        if matchup.deals < 2:
+            raise ValueError(f"{matchup.name} needs at least 2 deals, got {matchup.deals}.")
+
+
+def describe_bot(name: str):
+    """What a registered bot plays with: its agent's class and every setting it's built with,
+    defaults included, as {"agent": ..., "settings": {...}}."""
+    build = BOTS[name].build
+    kind = type(build(random.Random(0)))
+    keywords = build.keywords if isinstance(build, functools.partial) else {}
+    settings = {parameter.name: parameter.default
+                for parameter in inspect.signature(kind).parameters.values()
+                if parameter.name != "rng" and parameter.default is not inspect.Parameter.empty}
+    settings.update(keywords)
+    return {"agent": kind.__name__, "settings": settings}
+
+
+def json_path_problem(path: str):
+    """Why a result couldn't be saved to path, or None if it can. benchmark.py asks before
+    playing, so a bad --json path doesn't throw a whole run away at the end."""
+    folder = os.path.dirname(os.path.abspath(path))
+    if os.path.isdir(path):
+        return f"{path} is a folder"
+    if not os.path.isdir(folder):
+        return f"there's no folder {folder}"
+    if not os.access(folder, os.W_OK):
+        return f"{folder} can't be written to"
+    if os.path.exists(path) and not os.access(path, os.W_OK):
+        return f"{path} can't be written to"
+    return None

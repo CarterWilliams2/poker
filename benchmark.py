@@ -3,7 +3,7 @@ import os
 import sys
 import time
 from agents import AGENTS
-from benchmarking import SUITE, SUITE_VERSION, run_benchmark
+from benchmarking import SUITE, SUITE_VERSION, json_path_problem, run_benchmark
 
 def main():
     parser = argparse.ArgumentParser(
@@ -20,6 +20,10 @@ def main():
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be at least 1")
+    # Checked before playing, so a bad path doesn't throw the whole run away at the end.
+    problem = args.json and json_path_problem(args.json)
+    if problem:
+        parser.error(f"can't save --json: {problem}")
 
     hands = sum(m.deals * (len(m.opponents) + 1) for m in SUITE)
     print(f"Benchmark suite {SUITE_VERSION}: {args.bot}, {len(SUITE)} matchups, {hands} hands, "

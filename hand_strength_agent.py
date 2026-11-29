@@ -13,11 +13,14 @@ _VALUES = list(VALUE_RANKS)
 # (python3 tune.py --rounds 8 --deals 2000 --seed 1). Over 10,000 fresh duplicate deals they
 # beat the defaults by 275.6 +/- 12.9 big blinds per 100 hands across that pool, and by 38.3
 # heads-up.
+# The benchmark suite plays against this bot, so changing these, or a default below, means
+# bumping benchmarking.SUITE_VERSION.
 TUNED_SETTINGS = {"preflop_raise": 10, "preflop_call": 3, "postflop_raise": 0.65,
                   "call_margin": 0.05, "raise_size": 1.75}
 
 # A tight opponent: raises the top 11% of starting hands (a Chen score of 8 or more) and folds
 # everything else before the flop, so its raises really do mean a strong hand.
+# Also in the benchmark suite, so changing these means bumping benchmarking.SUITE_VERSION.
 TIGHT_SETTINGS = {"preflop_raise": 8, "preflop_call": 8}
 
 def chen_score(hand: list[Card]):

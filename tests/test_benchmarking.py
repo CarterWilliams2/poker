@@ -1,17 +1,21 @@
 import functools
 import json
 import math
+import os
 import random
 import pytest
+import benchmarking
 from agents import AGENTS
 from benchmarking import (BIG_BLIND, BOT_SEAT, SMALL_BLIND, STARTING_CHIPS, SUITE, SUITE_VERSION,
-                          BenchmarkResult, Matchup, MatchupResult, run_benchmark)
+                          BenchmarkResult, Matchup, MatchupResult, describe_bot,
+                          json_path_problem, run_benchmark)
 from hand_strength_agent import HandStrengthAgent
 from simulation import CashSimulation
 
 
 def test_the_suite_is_pinned():
-    # Changing any of this changes every score. Bump SUITE_VERSION and update this test with it.
+    # Changing any of this changes every score, and so does changing how an opponent plays,
+    # which the next two tests pin. Bump SUITE_VERSION and update these tests with it.
     assert SUITE_VERSION == 1
     assert (STARTING_CHIPS, SMALL_BLIND, BIG_BLIND, BOT_SEAT) == (100, 1, 2, "Bot")
     assert [(m.name, m.opponents, m.deals, m.seed) for m in SUITE] == [
@@ -23,6 +27,37 @@ def test_the_suite_is_pinned():
         ("heads-up vs tuned", ("tuned",), 10_000, 506),
         ("six-handed table", ("random", "calling", "aggressive", "tight", "tuned"), 5_000, 507),
     ]
+
+
+STRENGTH_DEFAULTS = {"preflop_raise": 10, "preflop_call": 7, "postflop_raise": 0.75,
+                     "call_margin": 0.0, "raise_size": 1.0, "raiser_floor": -1, "samples": 100}
+
+
+def test_every_opponents_agent_and_settings_are_pinned():
+    opponents = {opponent for m in SUITE for opponent in m.opponents}
+    assert {name: describe_bot(name) for name in sorted(opponents)} == {
+        "aggressive": {"agent": "AggressiveAgent", "settings": {}},
+        "calling": {"agent": "CallingStationAgent", "settings": {}},
+        "random": {"agent": "RandomAgent", "settings": {}},
+        "strength": {"agent": "HandStrengthAgent", "settings": STRENGTH_DEFAULTS},
+        "tight": {"agent": "HandStrengthAgent",
+                  "settings": {**STRENGTH_DEFAULTS, "preflop_raise": 8, "preflop_call": 8}},
+        "tuned": {"agent": "HandStrengthAgent",
+                  "settings": {**STRENGTH_DEFAULTS, "preflop_call": 3, "postflop_raise": 0.65,
+                               "call_margin": 0.05, "raise_size": 1.75}},
+    }
+
+
+@pytest.mark.parametrize("kind, bb_per_100", [
+    ("random", -570.625), ("calling", -360.0), ("aggressive", 593.125), ("strength", 186.875),
+    ("tight", 126.25), ("tuned", 741.875),
+])
+def test_every_opponent_plays_as_pinned(kind, bb_per_100):
+    # A short seeded game against the random bot, to catch a change in how an opponent plays
+    # that its settings don't show, such as a change to its code.
+    results = CashSimulation([("A", AGENTS[kind]), ("B", AGENTS["random"])], 100, 1, 2,
+                             rng=random.Random(77), workers=1).run(40)
+    assert round(results.records["A"].bb_per_100, 6) == bb_per_100
 
 
 def test_the_suite_only_uses_registered_opponents_and_different_seeds():
@@ -76,7 +111,7 @@ def test_the_score_is_the_mean_and_the_margins_add_in_quadrature():
     def matchup_result(bb, margin):
         return MatchupResult(SMALL[0], 10, bb, margin)
 
-    result = BenchmarkResult("x", (matchup_result(30.0, 3.0), matchup_result(-10.0, 4.0)))
+    result = BenchmarkResult("x", (matchup_result(30.0, 3.0), matchup_result(-10.0, 4.0)), 1)
     assert result.score == 10.0
     assert result.margin == 2.5
     assert BenchmarkResult("x", (matchup_result(5.0, 2.0),)).margin == 2.0
@@ -86,12 +121,14 @@ def test_the_json_holds_everything_needed_to_compare_runs():
     result = run_benchmark(AGENTS["tuned"], "tuned", suite=SMALL)
     data = json.loads(result.to_json())
     assert result.to_json().endswith("}\n")
-    assert data["suite"] == SUITE_VERSION
+    # A suite other than SUITE has no version, so its scores aren't taken for official ones.
+    assert data["suite"] is None and result.suite_version is None
     assert data["bot"] == "tuned"
     assert (data["score"], data["margin"]) == (result.score, result.margin)
     assert data["stakes"] == {"starting_chips": 100, "small_blind": 1, "big_blind": 2}
     assert data["matchups"] == [
         {"name": r.matchup.name, "opponents": list(r.matchup.opponents), "deals": r.matchup.deals,
+         "opponent_bots": {name: describe_bot(name) for name in r.matchup.opponents},
          "seed": r.matchup.seed, "hands": r.hands, "bb_per_100": r.bb_per_100,
          "margin": r.margin, "others": r.others}
         for r in result.results]
@@ -100,8 +137,10 @@ def test_the_json_holds_everything_needed_to_compare_runs():
 def test_the_report_lists_every_matchup_and_the_overall_score():
     results = (MatchupResult(Matchup("heads-up vs random", ("random",), 100, 1), 200, 12.345, 4.0),
                MatchupResult(Matchup("six-handed table", ("random",) * 5, 50, 2), 300, -2.0, 1.5))
-    lines = BenchmarkResult("tuned", results).report().splitlines()
+    lines = BenchmarkResult("tuned", results, 1).report().splitlines()
     assert lines[0] == "Benchmark suite 1: tuned"
+    assert BenchmarkResult("tuned", results).report().splitlines()[0] == \
+        "Benchmark custom suite: tuned"
     assert lines[2].split() == ["Matchup", "Deals", "Hands", "bb/100", "95%", "interval"]
     assert lines[3].split() == ["heads-up", "vs", "random", "100", "200", "+12.3", "+8.3", "to",
                                 "+16.3"]
@@ -130,3 +169,44 @@ def test_an_unknown_opponent_is_refused_before_anything_is_played():
 def test_more_than_one_worker_needs_a_picklable_bot():
     with pytest.raises(TypeError, match="picklable"):
         run_benchmark(lambda rng: HandStrengthAgent(rng), "lambda", 2, SMALL)
+
+
+def test_only_the_official_suite_gets_its_version(monkeypatch):
+    # Playing the real suite takes too long here, so the small one stands in for it.
+    monkeypatch.setattr(benchmarking, "SUITE", SMALL)
+    result = run_benchmark(AGENTS["random"], "random", suite=tuple(SMALL))
+    assert result.suite_version == SUITE_VERSION
+    assert json.loads(result.to_json())["suite"] == SUITE_VERSION
+    assert run_benchmark(AGENTS["random"], "random", suite=SMALL[:1]).suite_version is None
+
+
+@pytest.mark.parametrize("suite, message", [
+    ((), "at least one matchup"),
+    (SMALL + (Matchup("one deal", ("random",), 1, 1),), "one deal needs at least 2 deals, got 1"),
+    (SMALL + (Matchup("nobody to play", (), 10, 1),), "nobody to play needs 1 to 7 opponents, got 0"),
+    (SMALL + (Matchup("crowded", ("random",) * 8, 10, 1),), "crowded needs 1 to 7 opponents, got 8"),
+])
+def test_a_suite_that_cant_be_scored_is_refused_before_anything_is_played(suite, message):
+    seen = []
+    with pytest.raises(ValueError, match=message):
+        run_benchmark(AGENTS["random"], "random", suite=suite, on_matchup=seen.append)
+    assert seen == []
+
+
+def test_a_json_path_is_checked_before_a_run(tmp_path):
+    assert json_path_problem(str(tmp_path / "result.json")) is None
+    assert json_path_problem("result.json") is None
+    assert "no folder" in json_path_problem(str(tmp_path / "missing" / "result.json"))
+    assert "is a folder" in json_path_problem(str(tmp_path))
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    read_only = tmp_path / "read-only.json"
+    read_only.write_text("{}")
+    os.chmod(locked, 0o500)
+    os.chmod(read_only, 0o400)
+    try:
+        assert "can't be written to" in json_path_problem(str(locked / "result.json"))
+        assert "can't be written to" in json_path_problem(str(read_only))
+    finally:
+        os.chmod(locked, 0o700)
+        os.chmod(read_only, 0o600)
