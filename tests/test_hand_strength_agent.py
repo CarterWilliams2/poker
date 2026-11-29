@@ -1,10 +1,16 @@
 import dataclasses
+import itertools
 import random
 import pytest
+from agents import AGENTS
+from card import Card
+from deck import Deck
 from game import Action
-from hand_strength_agent import TIGHT_SETTINGS, TUNED_SETTINGS, HandStrengthAgent, chen_score, equity
+from hand_evaluator import VALUE_RANKS, evaluate
+from hand_strength_agent import (RANGE_TRIES, TIGHT_SETTINGS, TUNED_SETTINGS, HandStrengthAgent,
+                                 chen_score, equity)
 from random_agent import RandomAgent
-from simulation import CashSimulation
+from simulation import CashSimulation, Simulation
 from conftest import LOOK, cards, view_at
 
 FOLD = (Action.FOLD, 0)
@@ -223,3 +229,73 @@ def test_tight_settings_raise_strong_hands_and_fold_the_rest():
     assert decide([100, 100, 100], [CALL, CALL, LOOK], C_SUITED_CONNECTORS,
                   **TIGHT_SETTINGS)[0] == Action.RAISE
     assert decide([100, 100, 100], [(Action.RAISE, 30), CALL, LOOK], **TIGHT_SETTINGS) == FOLD
+
+
+# The equity estimate as it was before it worked on card codes, kept to check that the faster
+# one makes exactly the same draws and gives exactly the same answers.
+
+def old_equity(hand, board, opponents, samples, rng, raisers=0, raiser_floor=-1):
+    seen = {(card.value, card.suit) for card in hand + board}
+    unseen = [Card(value, suit) for value in VALUE_RANKS for suit in "HDCS"
+              if (value, suit) not in seen]
+    to_come = 5 - len(board)
+    in_range = []
+    if raisers and raiser_floor > -1:
+        in_range = [pair for pair in itertools.combinations(unseen, 2)
+                    if chen_score(list(pair)) >= raiser_floor]
+    total = 0.0
+    for _ in range(samples):
+        if in_range:
+            taken = []
+            for _ in range(raisers):
+                for _ in range(RANGE_TRIES):
+                    pair = rng.choice(in_range)
+                    if pair[0] not in taken and pair[1] not in taken:
+                        taken.extend(pair)
+                        break
+            rest = rng.sample([card for card in unseen if card not in taken],
+                              2 * opponents + to_come - len(taken))
+            dealt = rest + taken
+        else:
+            dealt = rng.sample(unseen, 2 * opponents + to_come)
+        final_board = board + dealt[:to_come]
+        mine = evaluate(hand + final_board)
+        best = max(evaluate(dealt[i:i + 2] + final_board)
+                   for i in range(to_come, len(dealt), 2))
+        total += 1.0 if mine > best else 0.5 if mine == best else 0.0
+    return total / samples
+
+
+def test_equity_gives_exactly_what_it_did_on_card_objects():
+    rng = random.Random(0)
+    deck = Deck()._cards
+    ranged = 0
+    for case in range(300):
+        board_size = rng.choice([3, 4, 5])
+        dealt = rng.sample(deck, 2 + board_size)
+        opponents = rng.randint(1, 7)
+        raisers = rng.choice([0, 0, rng.randint(1, opponents)])
+        floor = rng.choice([-1, 5, 9, 14, 20])
+        args = (dealt[:2], dealt[2:], opponents, 30)
+        mine, theirs = random.Random(case), random.Random(case)
+        assert equity(*args, mine, raisers, floor) == old_equity(*args, theirs, raisers, floor)
+        # Both made the same draws, so left their random sources in the same state.
+        assert mine.getstate() == theirs.getstate()
+        ranged += raisers > 0 and floor > -1
+    # Enough of them dealt raisers from a range for that path to count.
+    assert ranged > 50
+
+
+def test_seeded_results_are_the_same_as_before_the_faster_equity():
+    # Recorded on main before equity worked on card codes.
+    seats = [("Tuned", AGENTS["tuned"](random.Random(1))), ("Tight", AGENTS["tight"](random.Random(2)))]
+    results = CashSimulation(seats, 100, 1, 2, rng=random.Random(3)).run(20)
+    assert results.records["Tuned"].deals == [
+        0.75, 23.5, 0.0, -24.75, 0.0, 0.75, -4.25, 0.75, 0.75, 0.0, -0.25, -0.25, -1.0, -0.25,
+        0.0, -4.0, -0.25, -0.25, -13.25, 0.0]
+    four = [(name, AGENTS[name](random.Random(10 + i)))
+            for i, name in enumerate(["tuned", "tight", "strength", "random"])]
+    results = Simulation(four, 60, 1, 2, max_hands=200, rng=random.Random(4)).run(3)
+    assert results.hands == 106
+    assert {name: record.places for name, record in results.records.items()} == {
+        "tuned": [4, 1, 2], "tight": [1, 2, 1], "strength": [3, 3, 3], "random": [2, 4, 4]}

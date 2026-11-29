@@ -124,3 +124,109 @@ def best_five(cards: list[Card]) -> list[Card]:
 
 def hand_name(score: tuple):
     return HandRank(score[0]).name.replace("_", " ").title()
+
+# A faster scorer for simulations, on cards coded as numbers rather than Card objects. A card's
+# code is 4 * its rank's place in VALUE_RANKS plus its suit's place in CODE_SUITS, so codes run
+# 0 to 51 in the same order as a fresh Deck's cards. A set of ranks is a 13-bit mask, bit 0 for
+# a two and bit 12 for an ace.
+CODE_SUITS = "HDCS"
+_RANK_OF = {value: index for index, value in enumerate(VALUE_RANKS)}
+
+
+def card_code(card: Card) -> int:
+    """The code score_codes uses for a card."""
+    return 4 * _RANK_OF[card.value] + CODE_SUITS.index(card.suit)
+
+
+def _build_tables():
+    """top[k][mask] packs the k highest ranks in mask, 4 bits each, highest first, and
+    straight[mask] is the top card of the highest straight in mask, or 0."""
+    top = [[0] * 8192 for _ in range(6)]
+    for mask in range(1, 8192):
+        index = mask.bit_length() - 1
+        rest = mask ^ (1 << index)
+        for k in range(1, 6):
+            top[k][mask] = ((index + 2) << (4 * (k - 1))) | top[k - 1][rest]
+    straight = [0] * 8192
+    for mask in range(8192):
+        for high in range(14, 5, -1):
+            window = 0b11111 << (high - 6)
+            if mask & window == window:
+                straight[mask] = high
+                break
+        else:
+            # The wheel, A 2 3 4 5, where the ace plays low.
+            if mask & 0b1000000001111 == 0b1000000001111:
+                straight[mask] = 5
+    return top, straight
+
+
+_TOP, _STRAIGHT = _build_tables()
+_TOP2, _TOP3, _TOP5 = _TOP[2], _TOP[3], _TOP[5]
+
+
+def score_codes(codes) -> int:
+    """Scores five to seven coded cards as a number, ordered exactly like evaluate's scores:
+    one hand's number is bigger than another's, or equal to it, exactly when its evaluate score
+    is. It's the score from evaluate packed into an int (see packed_score), and about five
+    times faster."""
+    suits = [0, 0, 0, 0]
+    once = twice = thrice = four = 0
+    for code in codes:
+        bit = 1 << (code >> 2)
+        suits[code & 3] |= bit
+        if once & bit:
+            if twice & bit:
+                if thrice & bit:
+                    four |= bit
+                else:
+                    thrice |= bit
+            else:
+                twice |= bit
+        else:
+            once |= bit
+    flush = 0
+    for mask in suits:
+        if mask.bit_count() >= 5:
+            high = _STRAIGHT[mask]
+            if high:
+                return HandRank.STRAIGHT_FLUSH << 20 | high << 16
+            flush = mask
+            break
+    if four:
+        top = 1 << (four.bit_length() - 1)
+        return (HandRank.FOUR_OF_A_KIND << 20 | (four.bit_length() + 1) << 16
+                | ((once & ~top).bit_length() + 1) << 12)
+    if thrice:
+        top = 1 << (thrice.bit_length() - 1)
+        pair = twice & ~top
+        if pair:
+            return (HandRank.FULL_HOUSE << 20 | (thrice.bit_length() + 1) << 16
+                    | (pair.bit_length() + 1) << 12)
+    if flush:
+        return HandRank.FLUSH << 20 | _TOP5[flush]
+    high = _STRAIGHT[once]
+    if high:
+        return HandRank.STRAIGHT << 20 | high << 16
+    if thrice:
+        return (HandRank.THREE_OF_A_KIND << 20 | (thrice.bit_length() + 1) << 16
+                | _TOP2[once & ~top] << 8)
+    if twice:
+        top = 1 << (twice.bit_length() - 1)
+        second = twice & ~top
+        if second:
+            under = 1 << (second.bit_length() - 1)
+            return (HandRank.TWO_PAIR << 20 | (twice.bit_length() + 1) << 16
+                    | (second.bit_length() + 1) << 12
+                    | ((once & ~top & ~under).bit_length() + 1) << 8)
+        return HandRank.PAIR << 20 | (twice.bit_length() + 1) << 16 | _TOP3[once & ~top] << 4
+    return _TOP5[once]
+
+
+def packed_score(score: tuple) -> int:
+    """An evaluate score packed into the int score_codes gives for the same cards: the hand
+    rank, then up to five ranks of 4 bits each."""
+    packed = score[0] << 20
+    for place, rank in enumerate(score[1:]):
+        packed |= rank << (16 - 4 * place)
+    return packed

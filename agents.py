@@ -1,3 +1,4 @@
+import functools
 import random
 from dataclasses import dataclass, field
 from typing import Callable
@@ -16,14 +17,22 @@ class Bot:
     settings: dict = field(default_factory=dict)
 
 def _strength_bot(description: str, settings: dict):
-    return Bot(description, lambda rng: HandStrengthAgent(rng, **settings), dict(settings))
+    return Bot(description, functools.partial(HandStrengthAgent, **settings), dict(settings))
+
+# Builders are top-level functions, classes or partials rather than lambdas, so they can be
+# sent to worker processes, as Tuner does with its pool opponents.
+def _calling_station(rng: random.Random):
+    return CallingStationAgent()
+
+def _aggressive(rng: random.Random):
+    return AggressiveAgent()
 
 # Every bot by name, in the order they're listed to people choosing one. New bots get added here.
 BOTS = {
-    "random": Bot("Picks any legal move at random.", lambda rng: RandomAgent(rng)),
-    "calling": Bot("Calls every bet and never raises or folds.", lambda rng: CallingStationAgent()),
+    "random": Bot("Picks any legal move at random.", RandomAgent),
+    "calling": Bot("Calls every bet and never raises or folds.", _calling_station),
     "aggressive": Bot("Raises the size of the pot whenever it can, and never folds.",
-                      lambda rng: AggressiveAgent()),
+                      _aggressive),
     "strength": _strength_bot("Bets on how strong its hand is, with the default settings.", {}),
     "tuned": _strength_bot("Bets on how strong its hand is, with settings tuned against the "
                            "other bots.", TUNED_SETTINGS),
