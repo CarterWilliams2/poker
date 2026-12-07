@@ -200,6 +200,7 @@ const handsAt = (messages: TableMessage[], index: number) => {
 
 test('paying a pot after a showdown picks out the cards its winner played', () => {
   expect(payoutAt(HEADS_UP, 14)).toEqual({
+    id: 14,
     caption: 'Calling 2 wins 18',
     chips: { 'Calling 2': 18 },
     winners: ['Calling 2'],
@@ -232,8 +233,18 @@ test('each pot is named once there is more than one, and picks out only its own 
   expect(side.best).toEqual(hands['Random 3'].best)
 })
 
+test('two pots in a row to the same player are told apart by the message each is from', () => {
+  const [main, side] = [25, 26].map((index) => payoutAt(SPLIT_POT, index)!)
+  expect([main.caption, side.caption]).toEqual([
+    'Calling 3 wins 27 from the main pot',
+    'Calling 3 wins 2 from side pot 1',
+  ])
+  expect([main.id, side.id]).toEqual([25, 26])
+})
+
 test('a bet nobody called goes back with nobody winning it', () => {
   expect(payoutAt(HEADS_UP, 3)).toEqual({
+    id: 3,
     caption: 'Calling 2 gets back 1 that nobody called',
     chips: { 'Calling 2': 1 },
     winners: [],
@@ -243,6 +254,7 @@ test('a bet nobody called goes back with nobody winning it', () => {
 
 test('a pot won with everyone else folded has no cards to pick out', () => {
   expect(payoutAt(HEADS_UP, 4)).toEqual({
+    id: 4,
     caption: 'Calling 2 wins 2',
     chips: { 'Calling 2': 2 },
     winners: ['Calling 2'],

@@ -149,6 +149,7 @@ test('animations go at normal speed unless told otherwise', () => {
 
 // Tuned 1 has won 30 with the ace and king in their hand and three cards from the board.
 const WON_AT_SHOWDOWN: Payout = {
+  id: 40,
   caption: 'Tuned 1 wins 30',
   chips: { 'Tuned 1': 30 },
   winners: ['Tuned 1'],
@@ -215,8 +216,25 @@ test('the chips won slide from the middle to each winner, hidden from screen rea
   expect(seatOf('Random 2').className).toBe('seat winning')
 })
 
+test('a player paid again straight away gets new chips, so they move again', () => {
+  // The main pot and then a side pot to the same player, the usual way a side pot goes. A CSS
+  // animation only starts again on a new element, and jsdom can't run them to show it.
+  const main = { ...WON_AT_SHOWDOWN, id: 40, chips: { 'Tuned 1': 27 } }
+  const side = { ...WON_AT_SHOWDOWN, id: 41, chips: { 'Tuned 1': 2 } }
+  const paid = () => seatOf('Tuned 1').querySelector('.bet.paid')!
+  const { rerender } = render(<Table table={shownDown()} payout={main} />)
+  const first = paid()
+  // Drawing the same payout again, like at another speed, leaves its chips where they've got to.
+  rerender(<Table table={shownDown()} payout={main} speed={2} />)
+  expect(paid()).toBe(first)
+  rerender(<Table table={shownDown()} payout={side} speed={2} />)
+  expect(paid()).not.toBe(first)
+  expect(paid().textContent).toBe('2')
+})
+
 test('a bet going back slides back to its player, who is not shown winning anything', () => {
   const returned: Payout = {
+    id: 40,
     caption: 'Random 2 gets back 8 that nobody called',
     chips: { 'Random 2': 8 },
     winners: [],

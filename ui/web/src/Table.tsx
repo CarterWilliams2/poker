@@ -120,9 +120,14 @@ function Seat(props: SeatProps) {
           {swept}
         </span>
       )}
-      {/* The same, for chips leaving the middle. The stack already counts them. */}
+      {/* The same, for chips leaving the middle. The stack already counts them. A new element for
+          each payout, so that a player paid again straight away sees their chips move again. */}
       {coming !== undefined && (
-        <span className={winning ? 'bet paid' : 'bet returning'} aria-hidden="true">
+        <span
+          key={payout!.id}
+          className={winning ? 'bet paid' : 'bet returning'}
+          aria-hidden="true"
+        >
           {coming}
         </span>
       )}

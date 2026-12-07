@@ -110,6 +110,9 @@ export function sweptBets(messages: TableMessage[], index: number) {
 // Chips leaving the middle at messages[index]: a pot paid to its winners, or a bet nobody called
 // going back to the player who made it.
 export type Payout = {
+  // Which message it's from. The same player can be paid twice running, by the main pot and then a
+  // side pot, so this is what tells the second payout from the first.
+  id: number
   // What happened, the way the hand log says it, like "Calling 3 wins 27 from the main pot".
   caption: string
   // The chips each player gets, by name.
@@ -124,6 +127,7 @@ export function payoutAt(messages: TableMessage[], index: number): Payout | null
   const message = messages[index]
   if (message.type === 'returned') {
     return {
+      id: index,
       caption: sentence(message.name, `gets back ${message.amount} that nobody called`),
       chips: { [message.name]: message.amount },
       winners: [],
@@ -134,6 +138,7 @@ export function payoutAt(messages: TableMessage[], index: number): Payout | null
   const { name, text } = describePot(messages, index)
   const shown = shownAt(messages, index).filter((hand) => message.winners.includes(hand.name))
   return {
+    id: index,
     caption: sentence(name, text),
     chips: Object.fromEntries(message.winners.map((winner, at) => [winner, message.shares[at]])),
     winners: message.winners,

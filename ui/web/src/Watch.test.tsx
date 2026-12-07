@@ -466,6 +466,21 @@ test('the showdown names each hand, then the pot picks out its winner and their 
   expect(handOf('Calling 2').textContent).toBe('Two Pair')
 })
 
+test('a player who wins the main pot and then a side pot sees chips come to them for each', () => {
+  watching()
+  receiveAll(SPLIT_POT)
+  stepTo(25)
+  expect(caption()).toBe('Calling 3 wins 27 from the main pot')
+  const paid = () => seatOf('Calling 3').querySelector('.bet.paid')!
+  const first = paid()
+  expect(first.textContent).toBe('27')
+  fireEvent.click(button('Step'))
+  expect(caption()).toBe('Calling 3 wins 2 from side pot 1')
+  // A new element, so its animation starts again, which jsdom can't run to show.
+  expect(paid()).not.toBe(first)
+  expect(paid().textContent).toBe('2')
+})
+
 test('pays out each pot in turn, giving each the time to see who won it', () => {
   watching()
   receiveAll(FULL_TABLE)
