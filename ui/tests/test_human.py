@@ -403,6 +403,8 @@ def test_an_illegal_move_gets_an_error_and_it_keeps_waiting(legal, action, probl
      "action: Input should be 'fold', 'check', 'call' or 'raise'"),
     ('{"type": "act"}', "action: Field required"),
     ('{"type": "act", "action": "raise"}', "amount: a raise needs the total to raise to"),
+    ('{"type": "act", "action": "raise", "amount": null}',
+     "amount: a raise needs the total to raise to"),
     ('{"type": "act", "action": "call", "amount": 4}', "amount: only a raise has one, not a call"),
     ('{"type": "act", "action": "fold", "amount": 0}', "amount: only a raise has one, not a fold"),
     ('{"type": "act", "action": "raise", "amount": "40"}', "amount: Input should be"),
@@ -417,6 +419,13 @@ def test_a_message_that_is_not_a_move_gets_an_error(text, problem):
     assert move == (Action.CALL, 0)
     assert problem in answers[0]
     assert answers[1] is None
+
+
+@pytest.mark.parametrize("legal, action", [(FACING_A_BET, "call"), (NOTHING_TO_CALL, "check")])
+def test_an_amount_of_null_is_the_same_as_none(legal, action):
+    # The fold only gets through if the move before it didn't, which ends the turn either way.
+    text = json.dumps({"type": "act", "action": action, "amount": None})
+    assert a_turn(legal, text, act("fold")) == ((Action(action), 0), [None, "it isn't your turn"])
 
 
 @pytest.mark.parametrize("legal, amount", [
