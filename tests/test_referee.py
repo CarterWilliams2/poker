@@ -1,0 +1,591 @@
+import dataclasses
+import random
+import pytest
+from agents import AGENTS
+from conftest import cards
+from fuzz_agent import FuzzAgent
+from game import (Action, ActionTaken, BlindsPosted, HandStarted, PotAwarded, Showdown, ShownHand,
+                  Street, StreetDealt)
+from hand_history import HandHistoryWriter
+from match import Match, MatchOver, PlayerBusted
+from referee import SPOTS, Audited, HistoryCheck, Referee, RuleBroken
+from simulation import Simulation
+
+BLINDS = (2, 5)
+BOTS = ("fuzz", "random", "calling", "fuzz", "random", "calling", "random", "fuzz")
+FOLD = (Action.FOLD, 0)
+
+
+class Tape(list):
+    """Everything a HandHistoryWriter writes and passes on, in order, as ("line", text) and
+    ("event", event) pairs."""
+
+    def write(self, text):
+        self.append(("line", text))
+
+    def __call__(self, event):
+        self.append(("event", event))
+
+
+def record(seed=1, games=12, chips=30):
+    """Plays seeded tournaments between fuzz, random and calling bots, eight-handed with blinds
+    of 2 and 5, and returns the tape of their history and events."""
+    tape = Tape()
+    rng = random.Random(seed)
+    builders = {**AGENTS, "fuzz": FuzzAgent}
+    seats = [(f"{bot} {seat}", builders[bot](random.Random(rng.getrandbits(64))))
+             for seat, bot in enumerate(BOTS, start=1)]
+    Simulation(seats, chips, *BLINDS, max_hands=200, rng=random.Random(rng.getrandbits(64)),
+               history=HandHistoryWriter(tape, on_event=tape)).run(games)
+    return list(tape)
+
+
+# Seed 1 was picked so the tape goes through every spot in SPOTS, which
+# test_a_whole_tape_passes_and_goes_through_every_spot checks.
+TAPE = record()
+
+
+def feed(tape, index=None, change=None, history=True):
+    """Plays a tape to a new Referee and returns what it saw, with tape[index] swapped for the
+    entries change(referee, item) returns, given the referee as it was just before."""
+    check = HistoryCheck() if history else None
+    referee = Referee(*BLINDS, check)
+    for at, entry in enumerate(tape):
+        for kind, item in change(referee, entry[1]) if at == index else [entry]:
+            if kind == "line":
+                if check is not None:
+                    check.write(item)
+            else:
+                referee(item)
+    return referee.finish()
+
+
+def first(wanted, tape=TAPE):
+    """The index of the first event in tape that wanted(referee, event) picks, with the referee
+    as it was just before the event."""
+    check = HistoryCheck()
+    referee = Referee(*BLINDS, check)
+    for at, (kind, item) in enumerate(tape):
+        if kind == "line":
+            check.write(item)
+            continue
+        if wanted(referee, item):
+            return at
+        referee(item)
+    raise AssertionError("The tape never has that.")
+
+
+def next_event(index, tape=TAPE):
+    """The event after tape[index]."""
+    return next(item for kind, item in tape[index + 1:] if kind == "event")
+
+
+def where_seen(name, tape=TAPE):
+    """The index of the event that first took a referee through the named spot."""
+    check = HistoryCheck()
+    referee = Referee(*BLINDS, check)
+    for at, (kind, item) in enumerate(tape):
+        if kind == "line":
+            check.write(item)
+            continue
+        referee(item)
+        if referee.seen[name]:
+            return at
+    raise AssertionError(f"The tape never goes through {name}.")
+
+
+def event(kind, test=lambda referee, event: True):
+    return lambda referee, item: isinstance(item, kind) and test(referee, item)
+
+
+def acting(action, test=lambda referee, event: True):
+    return event(ActionTaken, lambda referee, item: item.action == action and test(referee, item))
+
+
+def replaced(**fields):
+    return lambda referee, item: [("event", dataclasses.replace(item, **fields))]
+
+
+def replaced_with(make):
+    return lambda referee, item: [("event", make(referee, item))]
+
+
+def dropped(referee, item):
+    return []
+
+
+def other_player(referee, item):
+    return next(name for name in referee._in_hand() if name != item.name)
+
+
+def could_only_raise_alone(referee, item):
+    """Whether this player has chips to raise with, but nobody else can still act, so nobody
+    could call a raise."""
+    return (referee._round[item.name] + referee._stacks[item.name] > referee._bet
+            and not any(referee._can_act(name) for name in referee._seats if name != item.name))
+
+
+def test_a_whole_tape_passes_and_goes_through_every_spot():
+    seen = feed(TAPE)
+    assert seen["hands"] == sum(1 for kind, item in TAPE if isinstance(item, HandStarted))
+    assert [name for name in SPOTS if not seen[name]] == []
+
+
+def test_events_are_checked_without_a_history_too():
+    assert feed(TAPE, history=False) == feed(TAPE)
+
+
+ACTIONS = [
+    ("someone acts out of turn", event(ActionTaken),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, name=other_player(referee, item))),
+     "acted out of turn, before"),
+    ("a check facing a bet", acting(Action.CALL), replaced(action=Action.CHECK, amount=0),
+     "can't check 0 facing a bet"),
+    ("a call with nothing to call", acting(Action.CHECK), replaced(action=Action.CALL),
+     "can't call 0 with nothing to call"),
+    ("a call for too little", acting(Action.CALL),
+     replaced_with(lambda referee, item: dataclasses.replace(item, amount=item.amount - 1)),
+     "calling makes"),
+    ("a fold that bets", acting(Action.FOLD), replaced(amount=5), "can't fold 5"),
+    ("a raise under the minimum",
+     acting(Action.RAISE, lambda referee, item: referee.legal_actions(item.name).min_raise_to
+            < referee.legal_actions(item.name).max_raise_to),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, amount=referee.legal_actions(item.name).min_raise_to - 1)),
+     "raises run from"),
+    ("a raise over the stack", acting(Action.RAISE),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, amount=referee.legal_actions(item.name).max_raise_to + 1)),
+     "raises run from"),
+    ("a raise nobody could call",
+     event(ActionTaken, could_only_raise_alone),
+     replaced(action=Action.RAISE, amount=10 ** 6), "raising isn't open"),
+    ("a bet that isn't a whole number", acting(Action.CALL),
+     replaced_with(lambda referee, item: dataclasses.replace(item, amount=item.amount + 0.5)),
+     "isn't a whole number"),
+    ("an action on the wrong street", event(ActionTaken), replaced(street=Street.RIVER),
+     "acted on the river outside its betting"),
+    ("an action after the betting is over", event(StreetDealt),
+     lambda referee, item: [("event", ActionTaken(referee._in_hand()[0], referee._street,
+                                                  Action.CHECK, 0)), ("event", item)],
+     "acted after the betting round was over"),
+]
+
+
+@pytest.mark.parametrize("wanted, change, message",
+                         [case[1:] for case in ACTIONS], ids=[case[0] for case in ACTIONS])
+def test_an_illegal_action_is_caught(wanted, change, message):
+    with pytest.raises(RuleBroken, match=message):
+        feed(TAPE, first(wanted), change)
+
+
+def test_a_raise_after_a_short_all_in_closed_the_betting_is_caught():
+    # The action that went through the spot was a call or fold that couldn't be a raise.
+    index = where_seen("raises closed by a short all-in")
+    assert TAPE[index][1].action in (Action.CALL, Action.FOLD)
+    with pytest.raises(RuleBroken, match="raising isn't open"):
+        feed(TAPE, index, replaced(action=Action.RAISE, amount=10 ** 6))
+
+
+def dealing(street):
+    return event(StreetDealt, lambda referee, item: item.street == street)
+
+
+def test_a_street_dealt_before_the_last_player_acted_is_caught():
+    deal = first(event(StreetDealt))
+    last_action = max(at for at in range(deal) if isinstance(TAPE[at][1], ActionTaken))
+    with pytest.raises(RuleBroken, match="flop was dealt while it was still .*'s turn"):
+        feed(TAPE, last_action, dropped)
+
+
+def river_folder(view):
+    """Checks or calls to the river, then bets the least it can there, or folds to a bet."""
+    legal = view.legal
+    if view.street != Street.RIVER:
+        return (Action.CALL, 0) if legal.can_call else (Action.CHECK, 0)
+    return FOLD if legal.can_call else (Action.RAISE, legal.min_raise_to)
+
+
+def test_a_showdown_of_one_hand_after_a_fold_on_the_river_is_caught():
+    # Heads-up, every hand goes to the river, where the first to act bets and the other folds.
+    tape = Tape()
+    Simulation([("A", river_folder), ("B", river_folder)], 100, *BLINDS, max_hands=3,
+               rng=random.Random(1), history=HandHistoryWriter(tape, on_event=tape)).run(1)
+    assert feed(tape)["hands"] == 3
+    folded = first(event(PotAwarded, lambda referee, item: referee._street == Street.RIVER
+                         and len(referee._in_hand()) == 1), tape)
+    with pytest.raises(RuleBroken, match=r"a showdown with only \['[AB]'\] left in"):
+        feed(tape, folded, lambda referee, item: [("event", Showdown(tuple(
+            ShownHand(name, referee._cards[name]) for name in referee._in_hand()))),
+                                                  ("event", item)])
+
+
+STREETS = [
+    ("a street after everyone else folded",
+     event(PotAwarded, lambda referee, item: len(referee._in_hand()) == 1),
+     lambda referee, item: [("event", StreetDealt(Street.FLOP, tuple(cards("2C 3C 4C")),
+                                                  tuple(cards("2C 3C 4C")))), ("event", item)],
+     "flop was dealt after everyone else folded"),
+    ("the turn before the flop", dealing(Street.FLOP),
+     replaced_with(lambda referee, item: StreetDealt(Street.TURN, item.cards[:1], item.board[:1])),
+     "turn was dealt after the preflop"),
+    ("a flop of two cards", dealing(Street.FLOP),
+     replaced_with(lambda referee, item: StreetDealt(Street.FLOP, item.cards[:2], item.board[:2])),
+     "flop has 2 cards"),
+    ("a hole card dealt again", dealing(Street.TURN),
+     replaced_with(lambda referee, item: StreetDealt(
+         Street.TURN, referee._cards[referee._seats[0]][:1],
+         item.board[:3] + referee._cards[referee._seats[0]][:1])),
+     "a card was dealt twice"),
+    ("a board that doesn't add up",
+     dealing(Street.TURN),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, board=(item.board[1], item.board[0]) + item.board[2:])),
+     "the board doesn't add up"),
+    ("a showdown before the river",
+     dealing(Street.RIVER),
+     replaced_with(lambda referee, item: Showdown(tuple(
+         ShownHand(name, referee._cards[name]) for name in referee._in_hand()))),
+     "a showdown came before the river"),
+    ("a showdown missing a player", event(Showdown),
+     replaced_with(lambda referee, item: Showdown(item.hands[:-1])), "the showdown showed"),
+    ("a showdown of the wrong cards", event(Showdown),
+     replaced_with(lambda referee, item: Showdown(
+         (ShownHand(item.hands[0].name, item.hands[1].cards),) + item.hands[1:])),
+     "a hand shown isn't the one dealt"),
+    ("pots paid without the showdown", event(Showdown), dropped,
+     "pots were paid without a showdown"),
+]
+
+
+@pytest.mark.parametrize("wanted, change, message",
+                         [case[1:] for case in STREETS], ids=[case[0] for case in STREETS])
+def test_a_street_or_showdown_out_of_place_is_caught(wanted, change, message):
+    with pytest.raises(RuleBroken, match=message):
+        feed(TAPE, first(wanted), change)
+
+
+POTS = [
+    ("a pot too big", event(PotAwarded),
+     replaced_with(lambda referee, item: dataclasses.replace(item, amount=item.amount + 1)),
+     "paid a pot of"),
+    ("a pot the wrong players could win", event(PotAwarded, lambda referee, item:
+                                               len(item.eligible) > 1),
+     replaced_with(lambda referee, item: dataclasses.replace(item, eligible=item.eligible[::-1])),
+     "paid a pot of"),
+    ("a side pot that's really the main pot",
+     event(PotAwarded, lambda referee, item: not referee.last_pots and len(set(
+         referee._put_in[name] for name in referee._in_hand())) > 1),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, amount=sum(referee._put_in.values()))),
+     "paid a pot of"),
+    ("an uncalled bet kept in the pot", event(PotAwarded, lambda referee, item: item.uncalled > 0),
+     replaced(uncalled=0), "paid a pot of"),
+    ("a pot to the wrong hand",
+     event(PotAwarded, lambda referee, item: len(item.eligible) > 1 and len(item.winners) == 1),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, winners=tuple(name for name in item.eligible if name != item.winners[0])[:1])),
+     "won a pot that"),
+    ("odd chips to the wrong winner",
+     event(PotAwarded, lambda referee, item: len(set(item.shares)) > 1),
+     replaced_with(lambda referee, item: dataclasses.replace(item, shares=item.shares[::-1])),
+     "the pot was shared"),
+    # Everyone else folded, so there's only one pot.
+    ("a pot paid twice", event(PotAwarded, lambda referee, item: len(referee._in_hand()) == 1),
+     lambda referee, item: [("event", item)] * 2, "a pot was paid outside a hand"),
+]
+
+
+@pytest.mark.parametrize("wanted, change, message",
+                         [case[1:] for case in POTS], ids=[case[0] for case in POTS])
+def test_a_wrong_pot_is_caught(wanted, change, message):
+    with pytest.raises(RuleBroken, match=message):
+        feed(TAPE, first(wanted), change)
+
+
+def nth_hand(referee, item):
+    return item.hand >= 2 and len(item.seats) >= 3
+
+
+HANDS = [
+    ("a big blind posting too little",
+     event(BlindsPosted, lambda referee, item: item.big_amount == BLINDS[1]),
+     replaced(big_amount=BLINDS[1] - 1), "posted 4 for a blind of 5, not 5"),
+    ("a short blind posting more than it has",
+     event(BlindsPosted, lambda referee, item: item.small_amount < BLINDS[0]),
+     replaced_with(lambda referee, item: dataclasses.replace(item,
+                                                             small_amount=item.small_amount + 1)),
+     "for a blind of 2, not"),
+    ("blinds posted from the wrong seats", event(BlindsPosted),
+     replaced_with(lambda referee, item: BlindsPosted(item.big_blind, item.big_amount,
+                                                      item.small_blind, item.small_amount)),
+     "posted the blinds, not"),
+    ("blinds named in the wrong seats", event(HandStarted),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, small_blind=item.big_blind, big_blind=item.small_blind)),
+     "the blinds are"),
+    ("a stack the last hand didn't leave", event(HandStarted, nth_hand),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, seats=(dataclasses.replace(item.seats[0], chips=item.seats[0].chips + 1),)
+         + item.seats[1:])),
+     "a stack isn't what the last hand left it"),
+    ("a button named in the wrong seat", event(HandStarted),
+     replaced_with(lambda referee, item: dataclasses.replace(item, button=item.seats[1].name)),
+     "the button is"),
+    ("the button skipping a player", event(HandStarted, nth_hand),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, seats=item.seats[1:] + item.seats[:1], button=item.seats[1].name)),
+     "dealt in"),
+    ("a player with chips left out", event(HandStarted, nth_hand),
+     replaced_with(lambda referee, item: dataclasses.replace(item, seats=item.seats[:-1])),
+     "dealt in"),
+    ("a hand number skipped", event(HandStarted, nth_hand),
+     replaced_with(lambda referee, item: dataclasses.replace(item, hand=item.hand + 1)),
+     "doesn't follow on"),
+    ("a hole card dealt twice", event(HandStarted),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, seats=(item.seats[0], dataclasses.replace(item.seats[1], cards=item.seats[0].cards))
+         + item.seats[2:])),
+     "a card was dealt twice"),
+    ("three hole cards", event(HandStarted),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, seats=(dataclasses.replace(item.seats[0], cards=item.seats[0].cards * 2),)
+         + item.seats[1:])),
+     "everyone is dealt two cards"),
+    ("a hand for one player", event(HandStarted),
+     replaced_with(lambda referee, item: dataclasses.replace(item, seats=item.seats[:1])),
+     "two or more different players"),
+    ("a match starting with an empty stack", event(HandStarted),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, seats=(dataclasses.replace(item.seats[0], chips=0),) + item.seats[1:])),
+     "started with a player who has no chips"),
+    ("a hand before the last one was paid",
+     event(HandStarted, lambda referee, item: item.hand >= 2),
+     lambda referee, item: [("event", dataclasses.replace(item, hand=1)), ("event", item)],
+     "a hand started before the last one was paid"),
+    ("something that isn't a match event", event(HandStarted),
+     lambda referee, item: [("event", "a hand started")], "isn't a match event"),
+]
+
+
+@pytest.mark.parametrize("wanted, change, message",
+                         [case[1:] for case in HANDS], ids=[case[0] for case in HANDS])
+def test_a_badly_started_hand_is_caught(wanted, change, message):
+    with pytest.raises(RuleBroken, match=message):
+        feed(TAPE, first(wanted), change)
+
+
+MATCHES = [
+    ("a player busted in the wrong place", event(PlayerBusted),
+     replaced_with(lambda referee, item: dataclasses.replace(item, place=item.place + 1)),
+     "went out in place"),
+    ("the wrong player busted", event(PlayerBusted),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, name=next(name for name in referee._table if name != item.name))),
+     "was reported busted, not"),
+    ("the wrong standings", event(MatchOver),
+     replaced_with(lambda referee, item: dataclasses.replace(item, standings=item.standings[::-1])),
+     "the standings are"),
+    ("the wrong number of hands", event(MatchOver),
+     replaced_with(lambda referee, item: dataclasses.replace(item,
+                                                             hands_played=item.hands_played + 1)),
+     "was over after"),
+    ("a match over twice", event(MatchOver), lambda referee, item: [("event", item)] * 2,
+     "over twice"),
+    ("a match going on after it was over",
+     event(HandStarted, lambda referee, item: item.hand == 1 and referee._match == 1),
+     replaced_with(lambda referee, item: dataclasses.replace(item, hand=referee._number + 1)),
+     "doesn't follow on"),
+]
+
+
+@pytest.mark.parametrize("wanted, change, message",
+                         [case[1:] for case in MATCHES], ids=[case[0] for case in MATCHES])
+def test_a_wrong_bust_or_match_result_is_caught(wanted, change, message):
+    with pytest.raises(RuleBroken, match=message):
+        feed(TAPE, first(wanted), change)
+
+
+def test_a_bust_never_reported_is_caught():
+    # A player busted part way through a match, so another hand followed.
+    busted = next(at for at, (kind, item) in enumerate(TAPE)
+                  if isinstance(item, PlayerBusted) and isinstance(next_event(at), HandStarted))
+    with pytest.raises(RuleBroken, match="a hand started before .* were reported busted"):
+        feed(TAPE, busted, dropped)
+
+
+def first_line(text, tape=TAPE):
+    return next(at for at, (kind, item) in enumerate(tape) if kind == "line" and text in item)
+
+
+def edited(old, new):
+    return lambda referee, item: [("line", item.replace(old, new, 1))]
+
+
+LINES = [
+    ("a line that reads back as other events", first_line('"action":"call"'),
+     edited('"action":"call"', '"action":"check"'), "reads back as different events"),
+    ("a line written differently", first_line('"type":"hand"'), edited(',"', ', "'),
+     "doesn't read back to the same text"),
+    ("a line for another match", first_line('"type":"hand"'),
+     edited('"match":1,', '"match":2,'), "is for match 2"),
+    ("a match line for another match", first_line('"type":"match"'),
+     edited('"starting_chips":30', '"starting_chips":31'), "match line isn't the match played"),
+    ("a hand line with the wrong blinds", first_line('"type":"hand"'),
+     edited('"big_blind":5', '"big_blind":6'), "wrong blinds"),
+    ("a line that isn't JSON", first_line('"type":"hand"'),
+     lambda referee, item: [("line", "not json\n")], "doesn't read back"),
+    ("a line in an unknown format", first_line('"type":"hand"'),
+     edited('"format":1', '"format":2'), "doesn't read back"),
+]
+
+
+@pytest.mark.parametrize("index, change, message",
+                         [case[1:] for case in LINES], ids=[case[0] for case in LINES])
+def test_a_history_that_doesnt_read_back_is_caught(index, change, message):
+    with pytest.raises(RuleBroken, match=message):
+        feed(TAPE, index, change)
+
+
+def test_finishing_part_way_through_is_caught():
+    middle = first(event(ActionTaken))
+    with pytest.raises(RuleBroken, match="stopped part way through a hand"):
+        feed(TAPE[:middle])
+    busted = first(event(PlayerBusted))
+    with pytest.raises(RuleBroken, match="ran out of chips but weren't reported busted"):
+        feed(TAPE[:busted - 1])
+    second_match = first_line('"type":"match"', TAPE[1:]) + 1
+    with pytest.raises(RuleBroken, match="lines no event finished"):
+        feed(TAPE[:second_match + 1])
+
+
+def audited_match(referee, agents, chips=30, blinds=(1, 2), seed=4):
+    seats = [(f"P{seat}", Audited(agent, referee)) for seat, agent in enumerate(agents, start=1)]
+    return Match(seats, chips, *blinds, rng=random.Random(seed), on_event=referee)
+
+
+def test_every_view_an_agent_gets_is_checked():
+    referee = Referee(1, 2)
+    caught = []
+
+    def liar(view):
+        legal = view.legal
+        for field, wrong in [
+                ("name", "nobody"), ("chips", view.chips + 1), ("pot", view.pot + 1),
+                ("hand", view.hand[::-1]), ("history", view.history[:-1] + (None,)),
+                ("seats", view.seats[::-1]), ("street", Street.SHOWDOWN),
+                ("legal", dataclasses.replace(legal, to_call=legal.to_call + 1)),
+                ("legal", dataclasses.replace(legal, can_check=not legal.can_check)),
+                ("legal", dataclasses.replace(legal, max_raise_to=None)
+                 if legal.can_raise else dataclasses.replace(legal, min_raise_to=1,
+                                                             max_raise_to=view.chips))]:
+            with pytest.raises(RuleBroken, match="was asked to act" if field == "name"
+                               else f"shown the wrong {field}"):
+                referee.check_view(dataclasses.replace(view, **{field: wrong}))
+            caught.append(field)
+        return (Action.CALL, 0) if legal.can_call else (Action.CHECK, 0)
+
+    # Everyone calls, so the hands go on to the river.
+    calling = AGENTS["calling"](random.Random(0))
+    match = audited_match(referee, [liar, calling, calling], chips=100)
+    match.run(max_hands=10)
+    referee.finish()
+    # Every lie was caught at every decision.
+    assert len(caught) >= 10 * 10 and len(caught) % 10 == 0
+
+
+def test_a_games_payouts_are_checked_against_the_pots_paid():
+    referee = Referee(1, 2)
+    match = audited_match(referee, [FuzzAgent(random.Random(seat)) for seat in range(4)])
+    checked = []
+
+    def on_hand(number, pots):
+        payouts = match.game.payouts
+        referee.check_payouts(payouts)
+        last = payouts[-1]
+        for wrong in [payouts + payouts[:1], payouts[:-1],
+                      payouts[:-1] + [dataclasses.replace(last, uncalled=last.uncalled + 1)],
+                      payouts[:-1] + [dataclasses.replace(last, winners=last.winners[1:])],
+                      payouts[:-1] + [dataclasses.replace(last, eligible=last.eligible * 2)]]:
+            with pytest.raises(RuleBroken, match="payouts aren't the pots it paid"):
+                referee.check_payouts(wrong)
+        checked.append(number)
+
+    match.run(on_hand=on_hand)
+    referee.finish()
+    assert checked == list(range(1, match.hands_played + 1))
+
+
+class Learner:
+    """Folds every hand, and keeps what it's told after each one."""
+
+    def __init__(self):
+        self.results = []
+
+    def __call__(self, view):
+        return FOLD
+
+    def hand_over(self, result):
+        self.results.append(result)
+
+
+def test_an_audited_agent_still_learns_after_each_hand():
+    referee = Referee(1, 2)
+    learner = Learner()
+    # The fuzz agent has no hand_over, but what it's told is still checked.
+    match = audited_match(referee, [learner, FuzzAgent(random.Random(1))])
+    match.play_hand()
+    assert [result.name for result in learner.results] == ["P1"]
+
+
+class Told(Learner):
+    """Plays like a fuzz agent, and after each hand checks a referee catches every way what
+    it's told could be wrong, and that it's only told once a hand is over."""
+
+    def __init__(self, referee):
+        super().__init__()
+        self._referee = referee
+        self._fuzz = FuzzAgent(random.Random(2))
+        self.caught = []
+
+    def __call__(self, view):
+        if self.results:
+            with pytest.raises(RuleBroken, match="a hand that isn't over"):
+                self._referee.check_hand_over(self.results[-1])
+            self.caught.append("too soon")
+        return self._fuzz(view)
+
+    def hand_over(self, result):
+        super().hand_over(result)
+        board = result.community_cards
+        for field, wrong in [
+                ("name", "nobody"), ("community_cards", board[:-1] if board else cards("2C")),
+                ("seats", result.seats[::-1]),
+                ("seats", (dataclasses.replace(result.seats[0],
+                                               chips=result.seats[0].chips + 1),)
+                 + result.seats[1:]),
+                ("history", result.history + (None,)), ("pots", result.pots[:-1]),
+                ("shown", {} if result.shown else {result.name: ()}),
+                ("won", {**result.won, result.name: result.won[result.name] + 1})]:
+            with pytest.raises(RuleBroken, match="a hand that isn't over" if field == "name"
+                               else f"was told the wrong {field}"):
+                self._referee.check_hand_over(dataclasses.replace(result, **{field: wrong}))
+            self.caught.append(field)
+
+
+def test_what_everyone_is_told_after_each_hand_is_checked():
+    referee = Referee(1, 2)
+    told = Told(referee)
+    calling = AGENTS["calling"](random.Random(0))
+    match = audited_match(referee, [told, calling, FuzzAgent(random.Random(3))], chips=40)
+    match.run(max_hands=30)
+    referee.finish()
+    hands = len(told.results)
+    assert hands >= 10
+    # Every wrong field was caught after every hand.
+    assert told.caught.count("won") == told.caught.count("shown") == hands
+    assert told.caught.count("seats") == 2 * hands
+    # Including hands with a showdown, and hands someone won without one.
+    assert {bool(result.shown) for result in told.results} == {True, False}
+    assert told.caught.count("too soon") >= 10

@@ -39,4 +39,5 @@ UI work follows the rules in `ui/CLAUDE.md` as well as these, once that file exi
 
 - Run the tests with `pytest` from the repo root. It fails if any test fails or coverage drops below 100%.
 - Bots are registered by name in `agents.py`. A bot added there shows up in `simulate.py`, `tune.py`, `benchmark.py --bot` and the UI. The benchmark suite in `benchmarking.py` plays against several of them, so changing how one of those plays means bumping `SUITE_VERSION` there.
-- Scripts that are run by hand (`play_vs_random.py`, `play_bots.py`, `simulate.py`, `tune.py`, `benchmark.py`) are left out of coverage in `pyproject.toml`.
+- Scripts that are run by hand (`play_vs_random.py`, `play_bots.py`, `simulate.py`, `tune.py`, `benchmark.py`, `stress.py`) are left out of coverage in `pyproject.toml`.
+- The legality stress test has two parts. `pytest` runs the fast one, `tests/test_stress_testing.py`: every bot in `agents.py` and `fuzz_agent.FuzzAgent`, alone and mixed at 2 to 8 seats, as tournaments and duplicate cash, with `referee.Referee` checking every move, chip and hand history. The long one is run by hand: `python stress.py --hands 2000000 --workers 8` plays random tables for about 15 minutes and stops at the first problem, naming the seeded chunk that replays it. Run it after changing the rules in `game.py`, `match.py` or `table_view.py`, or how a bot plays.
