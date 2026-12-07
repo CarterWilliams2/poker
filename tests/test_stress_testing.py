@@ -1,0 +1,176 @@
+import dataclasses
+import itertools
+import random
+import pytest
+import hand_history
+import stress_testing
+import table_view
+from agents import AGENTS
+from fuzz_agent import FuzzAgent
+from game import Action
+from hand_history import HandHistoryWriter
+from referee import SPOTS, HistoryCheck, Referee
+from simulation import CashSimulation, Simulation
+from stress_testing import (BLINDS, CASH, HANDS_A_CHUNK, MAX_HANDS, STACKS, STRESS_BOTS,
+                            TOURNAMENT, Chunk, StressFailure, every_table, random_chunks,
+                            run_chunk, run_stress)
+
+# Spelled out, so a bot dropped from the stress test fails here.
+BOT_NAMES = ["random", "calling", "aggressive", "strength", "tuned", "tight", "fuzz"]
+SIZES = range(2, 9)
+
+
+def test_every_registered_bot_and_the_fuzz_agent_are_stress_tested():
+    assert list(STRESS_BOTS) == BOT_NAMES
+    assert all(STRESS_BOTS[name] is AGENTS[name] for name in AGENTS)
+    assert STRESS_BOTS["fuzz"] is FuzzAgent
+
+
+def test_every_table_has_each_bot_alone_and_mixed_tables_at_every_size():
+    chunks = every_table(5)
+    tables = {chunk.bots for chunk in chunks}
+    assert {(name,) * size for name in BOT_NAMES for size in SIZES} < tables
+    mixed = sorted((bots for bots in tables if len(set(bots)) > 1), key=len)
+    assert [len(bots) for bots in mixed] == list(SIZES)
+    # As many different bots as there are seats, up to all seven.
+    assert [len(set(bots)) for bots in mixed] == [2, 3, 4, 5, 6, 7, 7]
+    # Every table as a tournament and as duplicate cash.
+    assert sorted((chunk.bots, chunk.kind) for chunk in chunks) == \
+        sorted((bots, kind) for bots in tables for kind in (TOURNAMENT, CASH))
+    assert every_table(5) == chunks and every_table(6) != chunks
+
+
+def test_every_bot_alone_and_mixed_at_every_table_size_plays_by_the_rules():
+    # Every hand is checked by a Referee, every view the bots decide from too, and the hand
+    # history must read back. run_stress raises StressFailure at anything wrong. Two workers
+    # play it in about half the time, and outside the coverage tracing, which slows it a lot.
+    chunks = every_table(5)
+    played = []
+    seen = run_stress(chunks, workers=2, on_chunk=lambda chunk, counts: played.append(
+        (chunk, counts["hands"])))
+    assert sorted((chunk for chunk, _ in played), key=chunks.index) == chunks
+    # Every chunk played hands: a tournament at least one, and a cash deal one from each seat.
+    assert all(hands >= (1 if chunk.kind == TOURNAMENT else len(chunk.bots))
+               for chunk, hands in played)
+    assert seen["hands"] == sum(hands for _, hands in played) > 1000
+    assert seen["showdowns"] and seen["side pots"] and seen["busted"]
+
+
+def test_the_fuzz_agent_takes_the_stress_test_through_every_odd_spot():
+    # Fuzz, random and calling bots eight-handed, with blinds of 2 and 5 and 30 chips each, so
+    # stacks are short and uneven. Between them these go through every spot the referee knows.
+    bots = ("fuzz", "random", "calling", "fuzz", "random", "calling", "random", "fuzz")
+    seen = run_stress(Chunk(TOURNAMENT, bots, 30, 2, 5, 12, seed, 200) for seed in range(4))
+    assert [spot for spot in SPOTS if not seen[spot]] == []
+
+
+def test_random_chunks_cover_every_size_kind_mix_stack_and_blinds():
+    chunks = list(itertools.islice(random_chunks(3), 300))
+    assert chunks == list(itertools.islice(random_chunks(3), 300))
+    assert chunks[:5] != list(itertools.islice(random_chunks(4), 5))
+    assert {len(chunk.bots) for chunk in chunks} == set(SIZES)
+    assert {bot for chunk in chunks for bot in chunk.bots} == set(BOT_NAMES)
+    assert [chunk.kind for chunk in chunks[:4]] == [TOURNAMENT, CASH, TOURNAMENT, CASH]
+    alone = [chunk for chunk in chunks if len(set(chunk.bots)) == 1]
+    assert 0.2 < len(alone) / len(chunks) < 0.5
+    assert {chunk.starting_chips for chunk in chunks} == set(STACKS)
+    assert {(chunk.small_blind, chunk.big_blind) for chunk in chunks} == set(BLINDS)
+    assert len({chunk.seed for chunk in chunks}) == len(chunks)
+    for chunk in chunks:
+        if chunk.kind == CASH:
+            # A deal is a hand from each seat.
+            assert HANDS_A_CHUNK <= chunk.units * len(chunk.bots) < HANDS_A_CHUNK + len(chunk.bots)
+        else:
+            assert chunk.max_hands == MAX_HANDS and chunk.units >= 1
+
+
+def test_any_number_of_workers_checks_the_same_hands():
+    # Short chunks, and more of them than two workers have in flight at once.
+    chunks = [dataclasses.replace(chunk, units=1)
+              for chunk in itertools.islice(random_chunks(8), 10)]
+    one = run_stress(chunks, workers=1)
+    finished = []
+    assert run_stress(chunks, workers=2, on_chunk=lambda chunk, seen: finished.append(chunk)) \
+        == one
+    assert sorted(finished, key=chunks.index) == chunks
+    assert one["hands"] > 10
+
+
+def test_simulations_played_by_workers_are_checked_from_their_events():
+    # With workers the referee can't see the views, which are in other processes, but every
+    # event comes back to it through the history, in order.
+    bots = ["fuzz", "tuned", "random", "calling", "fuzz", "aggressive"]
+    seats = [(f"{bot} {seat}", STRESS_BOTS[bot]) for seat, bot in enumerate(bots, start=1)]
+    for kind, units in [(Simulation, 4), (CashSimulation, 8)]:
+        history = HistoryCheck()
+        referee = Referee(1, 2, history)
+        writer = HandHistoryWriter(history, on_event=referee)
+        if kind is Simulation:
+            simulation = Simulation(seats, 40, 1, 2, max_hands=60, rng=random.Random(1),
+                                    history=writer, workers=2)
+        else:
+            simulation = CashSimulation(seats, 40, 1, 2, rng=random.Random(2), history=writer,
+                                        workers=2)
+        results = simulation.run(units)
+        assert referee.finish()["hands"] == results.hands > units
+
+
+def cheat(rng):
+    """Raises to 1, which is never a legal raise with 50 chips."""
+    return lambda view: (Action.RAISE, 1)
+
+
+def test_a_failing_chunk_says_how_to_play_it_again(monkeypatch):
+    monkeypatch.setitem(STRESS_BOTS, "cheat", cheat)
+    chunk = Chunk(CASH, ("random", "cheat"), 50, 1, 2, 3, 99)
+    with pytest.raises(StressFailure) as failure:
+        run_chunk(chunk)
+    message = str(failure.value)
+    assert message.startswith(f"{chunk!r} failed. Play it again with "
+                              f"stress_testing.run_chunk(stress_testing.{chunk!r}).")
+    assert "IllegalActionError: cheat 2 tried to raise 1." in message
+    assert eval(f"stress_testing.{chunk!r}") == chunk
+
+
+def test_a_failure_in_a_worker_comes_back_naming_its_chunk():
+    chunks = list(itertools.islice(random_chunks(8), 3)) + [Chunk(CASH, ("nobody", "fuzz"), 50,
+                                                                  1, 2, 2, 1)]
+    with pytest.raises(StressFailure, match=r"(?s)Chunk\(kind='cash', bots=\('nobody'.*"
+                                            r"KeyError: 'nobody'"):
+        run_stress(chunks, workers=2)
+
+
+def test_a_chunk_checks_every_view_the_bots_decide_from(monkeypatch):
+    # Offers one raise total fewer than the rules allow, which calling bots never notice.
+    real = table_view._legal_actions
+
+    def short_by_one(player, game):
+        legal = real(player, game)
+        if not legal.can_raise:
+            return legal
+        return dataclasses.replace(legal, max_raise_to=legal.max_raise_to - 1)
+
+    monkeypatch.setattr(table_view, "_legal_actions", short_by_one)
+    with pytest.raises(StressFailure, match="was shown the wrong legal"):
+        run_chunk(Chunk(CASH, ("calling", "calling", "calling"), 50, 1, 2, 2, 7))
+
+
+def test_a_chunk_checks_its_hand_history_reads_back(monkeypatch):
+    # Writes every player's hole cards the other way round.
+    monkeypatch.setattr(hand_history, "_texts",
+                        lambda cards: [hand_history.card_text(card) for card in cards][::-1])
+    with pytest.raises(StressFailure, match="reads back as different events"):
+        run_chunk(Chunk(CASH, ("calling", "calling"), 50, 1, 2, 2, 7))
+
+
+def test_a_chunk_checks_nothing_was_left_half_done(monkeypatch):
+    finished = []
+
+    class Watched(Referee):
+        def finish(self):
+            finished.append(self.seen["hands"])
+            return super().finish()
+
+    monkeypatch.setattr(stress_testing, "Referee", Watched)
+    seen = run_chunk(Chunk(TOURNAMENT, ("fuzz", "random", "calling"), 20, 1, 2, 2, 7, 30))
+    assert finished == [seen["hands"]] and seen["hands"] > 2
