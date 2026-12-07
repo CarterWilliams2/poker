@@ -28,6 +28,8 @@ def _aggressive(rng: random.Random):
     return AggressiveAgent()
 
 # Every bot by name, in the order they're listed to people choosing one. New bots get added here.
+# Each agent class keeps every argument it takes, other than rng, as an attribute of the same
+# name with a leading underscore, which is how benchmarking.describe_bot reads its settings.
 BOTS = {
     "random": Bot("Picks any legal move at random.", RandomAgent),
     "calling": Bot("Calls every bet and never raises or folds.", _calling_station),
