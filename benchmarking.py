@@ -13,10 +13,10 @@ suites are never compared by mistake. Changing anything that moves the scores me
 SUITE_VERSION: a matchup, a seed, a deal count or the stakes, and also how any opponent plays,
 whether that's its settings in agents.py (such as TUNED_SETTINGS and TIGHT_SETTINGS), a default
 in its agent's class (such as HandStrengthAgent's preflop_call) or its code. describe_bot puts
-every opponent's agent and settings in the result, and the tests pin both those and a short
-seeded game per opponent, so such a change fails a test rather than quietly moving every score.
+every opponent's agent and settings in the result, read from a built agent so that settings
+passed any way are seen, and the tests pin both those and a short seeded game per opponent, so
+such a change fails a test rather than quietly moving every score.
 """
-import functools
 import inspect
 import json
 import math
@@ -160,6 +160,12 @@ def _check_suite(suite: tuple[Matchup, ...]):
         if not 1 <= len(matchup.opponents) <= 7:
             raise ValueError(f"{matchup.name} needs 1 to 7 opponents, got "
                              f"{len(matchup.opponents)}.")
+        # Every seat at a table needs a different name, and opponents sit under theirs.
+        seats = (BOT_SEAT,) + matchup.opponents
+        repeated = sorted({name for name in seats if seats.count(name) > 1})
+        if repeated:
+            raise ValueError(f"{matchup.name} seats {', '.join(repeated)} more than once, but "
+                             f"every seat needs a different name.")
         # With one deal there's no spread to measure, so no interval.
         if matchup.deals < 2:
             raise ValueError(f"{matchup.name} needs at least 2 deals, got {matchup.deals}.")
@@ -167,14 +173,25 @@ def _check_suite(suite: tuple[Matchup, ...]):
 
 def describe_bot(name: str):
     """What a registered bot plays with: its agent's class and every setting it's built with,
-    defaults included, as {"agent": ..., "settings": {...}}."""
-    build = BOTS[name].build
-    kind = type(build(random.Random(0)))
-    keywords = build.keywords if isinstance(build, functools.partial) else {}
-    settings = {parameter.name: parameter.default
-                for parameter in inspect.signature(kind).parameters.values()
-                if parameter.name != "rng" and parameter.default is not inspect.Parameter.empty}
-    settings.update(keywords)
+    defaults included, as {"agent": ..., "settings": {...}}, settings in the order the class
+    takes them.
+
+    The settings are read from a freshly built agent rather than from how the bot is built, so
+    none are missed however the builder passes them: as keywords or positional arguments to a
+    functools.partial, or inside a function. That relies on every agent keeping each argument
+    its class takes, other than rng, as an attribute of the same name with a leading
+    underscore, as HandStrengthAgent keeps preflop_call as _preflop_call. An agent that
+    doesn't is refused with a TypeError rather than described without that setting."""
+    agent = BOTS[name].build(random.Random(0))
+    kind = type(agent)
+    settings = {}
+    for parameter in inspect.signature(kind).parameters:
+        if parameter == "rng":
+            continue
+        if not hasattr(agent, f"_{parameter}"):
+            raise TypeError(f"Can't describe {name}: its {kind.__name__} takes {parameter} but "
+                            f"doesn't keep it as _{parameter}.")
+        settings[parameter] = getattr(agent, f"_{parameter}")
     return {"agent": kind.__name__, "settings": settings}
 
 
@@ -186,7 +203,8 @@ def json_path_problem(path: str):
         return f"{path} is a folder"
     if not os.path.isdir(folder):
         return f"there's no folder {folder}"
-    if not os.access(folder, os.W_OK):
+    # Making a file needs write permission on its folder, and search (execute) permission too.
+    if not os.access(folder, os.W_OK | os.X_OK):
         return f"{folder} can't be written to"
     if os.path.exists(path) and not os.access(path, os.W_OK):
         return f"{path} can't be written to"

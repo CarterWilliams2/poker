@@ -1,14 +1,17 @@
 import functools
+import inspect
 import json
 import math
 import os
 import random
+import sys
 import pytest
 import benchmarking
-from agents import AGENTS
+from agents import AGENTS, BOTS, Bot
 from benchmarking import (BIG_BLIND, BOT_SEAT, SMALL_BLIND, STARTING_CHIPS, SUITE, SUITE_VERSION,
                           BenchmarkResult, Matchup, MatchupResult, describe_bot,
                           json_path_problem, run_benchmark)
+from game import Action
 from hand_strength_agent import HandStrengthAgent
 from simulation import CashSimulation
 
@@ -46,6 +49,70 @@ def test_every_opponents_agent_and_settings_are_pinned():
                   "settings": {**STRENGTH_DEFAULTS, "preflop_call": 3, "postflop_raise": 0.65,
                                "call_margin": 0.05, "raise_size": 1.75}},
     }
+
+
+class Sized:
+    """An agent with settings, for the tests below to build in different ways."""
+
+    def __init__(self, size, rng=None, style="plain"):
+        self._size = size
+        self._rng = rng
+        self._style = style
+
+    def __call__(self, view):
+        return Action.FOLD, 0
+
+
+def _sized_inside_a_function(rng):
+    return Sized(4, rng, style="bold")
+
+
+def _strength_inside_a_function(rng):
+    return HandStrengthAgent(rng, preflop_call=3)
+
+
+@pytest.mark.parametrize("build, described", [
+    # Positional and keyword arguments to a partial.
+    (functools.partial(Sized, 4, style="bold"), ("Sized", {"size": 4, "style": "bold"})),
+    # Settings passed inside a function builder, which a partial's keywords don't show.
+    (_sized_inside_a_function, ("Sized", {"size": 4, "style": "bold"})),
+    (_strength_inside_a_function,
+     ("HandStrengthAgent", {**STRENGTH_DEFAULTS, "preflop_call": 3})),
+])
+def test_settings_are_described_however_the_builder_passes_them(monkeypatch, build, described):
+    monkeypatch.setitem(BOTS, "built", Bot("Built in some way.", build))
+    agent, settings = described
+    assert describe_bot("built") == {"agent": agent, "settings": settings}
+    # In the order the class takes them, so the JSON's bytes don't depend on the builder.
+    assert list(describe_bot("built")["settings"]) == list(settings)
+
+
+class Forgetful:
+    """Keeps its setting under another name, so describe_bot can't find it."""
+
+    def __init__(self, rng=None, size=3):
+        self.size = size
+
+    def __call__(self, view):
+        return Action.FOLD, 0
+
+
+def test_an_agent_that_doesnt_keep_its_settings_cant_be_described(monkeypatch):
+    monkeypatch.setitem(BOTS, "forgetful", Bot("Forgets.", Forgetful))
+    with pytest.raises(TypeError, match="Can't describe forgetful: its Forgetful takes size but "
+                                        "doesn't keep it as _size"):
+        describe_bot("forgetful")
+
+
+@pytest.mark.parametrize("name", list(BOTS))
+def test_each_bot_lists_every_setting_it_is_built_with(name):
+    # Bot.settings are what a bot passes beyond its class's defaults, so with the defaults
+    # they're everything describe_bot finds in the built agent, and nothing is set elsewhere.
+    kind = type(BOTS[name].build(random.Random(0)))
+    defaults = {parameter.name: parameter.default
+                for parameter in inspect.signature(kind).parameters.values()
+                if parameter.name != "rng"}
+    assert describe_bot(name)["settings"] == {**defaults, **BOTS[name].settings}
 
 
 @pytest.mark.parametrize("kind, bb_per_100", [
@@ -185,6 +252,11 @@ def test_only_the_official_suite_gets_its_version(monkeypatch):
     (SMALL + (Matchup("one deal", ("random",), 1, 1),), "one deal needs at least 2 deals, got 1"),
     (SMALL + (Matchup("nobody to play", (), 10, 1),), "nobody to play needs 1 to 7 opponents, got 0"),
     (SMALL + (Matchup("crowded", ("random",) * 8, 10, 1),), "crowded needs 1 to 7 opponents, got 8"),
+    # Match would refuse these too, but only once the matchups before them had been played.
+    (SMALL + (Matchup("pair", ("random", "random"), 10, 1),),
+     "pair seats random more than once, but every seat needs a different name"),
+    (SMALL + (Matchup("pairs", ("tight", "random", "tight", "calling", "random"), 10, 1),),
+     "pairs seats random, tight more than once"),
 ])
 def test_a_suite_that_cant_be_scored_is_refused_before_anything_is_played(suite, message):
     seen = []
@@ -193,20 +265,80 @@ def test_a_suite_that_cant_be_scored_is_refused_before_anything_is_played(suite,
     assert seen == []
 
 
+def test_the_bot_seat_name_cant_be_taken_by_an_opponent(monkeypatch):
+    monkeypatch.setitem(AGENTS, BOT_SEAT, AGENTS["random"])
+    seen = []
+    with pytest.raises(ValueError, match=f"mirror seats {BOT_SEAT} more than once"):
+        run_benchmark(AGENTS["random"], "random", suite=SMALL + (
+            Matchup("mirror", (BOT_SEAT,), 10, 1),), on_matchup=seen.append)
+    assert seen == []
+
+
 def test_a_json_path_is_checked_before_a_run(tmp_path):
     assert json_path_problem(str(tmp_path / "result.json")) is None
     assert json_path_problem("result.json") is None
     assert "no folder" in json_path_problem(str(tmp_path / "missing" / "result.json"))
     assert "is a folder" in json_path_problem(str(tmp_path))
+
+
+@pytest.mark.parametrize("denied, refused", [
+    # Making a file needs both write and search (execute) permission on its folder.
+    ("folder", os.W_OK), ("folder", os.X_OK),
+    # Writing over a file only needs write permission on the file.
+    ("file", os.W_OK),
+])
+def test_permissions_are_checked_before_a_run(tmp_path, monkeypatch, denied, refused):
+    # Faked, so this runs anywhere: root and Windows ignore the permission bits the tests
+    # below set. Each case takes away one permission from one path.
+    path = tmp_path / "result.json"
+    if denied == "file":
+        path.write_text("{}")
+    locked = str(tmp_path if denied == "folder" else path)
+    real_access = os.access
+    monkeypatch.setattr(os, "access", lambda where, mode: (
+        not mode & refused if where == locked else real_access(where, mode)))
+    assert json_path_problem(str(path)) == f"{locked} can't be written to"
+
+
+# The tests below set real permission bits, which mean nothing in two cases. The faked test
+# above checks the same code there.
+not_on_windows = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows has no permission bits for chmod to take away, only a read-only flag that "
+           "folders ignore")
+not_as_root = pytest.mark.skipif(
+    sys.platform != "win32" and os.geteuid() == 0,
+    reason="os.access says root can write anywhere, whatever the permission bits say")
+
+
+@pytest.mark.parametrize("mode", [
+    0o500,  # can't be written to
+    0o600,  # can be written to, but not searched, which making a file also needs
+])
+@not_on_windows
+@not_as_root
+def test_a_folder_that_cant_take_a_new_file_is_refused(tmp_path, mode):
     locked = tmp_path / "locked"
     locked.mkdir()
-    read_only = tmp_path / "read-only.json"
-    read_only.write_text("{}")
-    os.chmod(locked, 0o500)
-    os.chmod(read_only, 0o400)
+    os.chmod(locked, mode)
     try:
-        assert "can't be written to" in json_path_problem(str(locked / "result.json"))
-        assert "can't be written to" in json_path_problem(str(read_only))
+        # The premise: the file really can't be made.
+        with pytest.raises(PermissionError):
+            (locked / "result.json").write_text("{}")
+        assert json_path_problem(str(locked / "result.json")) == f"{locked} can't be written to"
     finally:
         os.chmod(locked, 0o700)
+
+
+@not_on_windows
+@not_as_root
+def test_a_read_only_file_is_refused(tmp_path):
+    read_only = tmp_path / "read-only.json"
+    read_only.write_text("{}")
+    os.chmod(read_only, 0o400)
+    try:
+        with pytest.raises(PermissionError):
+            read_only.write_text("{}")
+        assert json_path_problem(str(read_only)) == f"{read_only} can't be written to"
+    finally:
         os.chmod(read_only, 0o600)
