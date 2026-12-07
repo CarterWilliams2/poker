@@ -199,6 +199,28 @@ def test_a_street_dealt_before_the_last_player_acted_is_caught():
         feed(TAPE, last_action, dropped)
 
 
+def river_folder(view):
+    """Checks or calls to the river, then bets the least it can there, or folds to a bet."""
+    legal = view.legal
+    if view.street != Street.RIVER:
+        return (Action.CALL, 0) if legal.can_call else (Action.CHECK, 0)
+    return FOLD if legal.can_call else (Action.RAISE, legal.min_raise_to)
+
+
+def test_a_showdown_of_one_hand_after_a_fold_on_the_river_is_caught():
+    # Heads-up, every hand goes to the river, where the first to act bets and the other folds.
+    tape = Tape()
+    Simulation([("A", river_folder), ("B", river_folder)], 100, *BLINDS, max_hands=3,
+               rng=random.Random(1), history=HandHistoryWriter(tape, on_event=tape)).run(1)
+    assert feed(tape)["hands"] == 3
+    folded = first(event(PotAwarded, lambda referee, item: referee._street == Street.RIVER
+                         and len(referee._in_hand()) == 1), tape)
+    with pytest.raises(RuleBroken, match=r"a showdown with only \['[AB]'\] left in"):
+        feed(tape, folded, lambda referee, item: [("event", Showdown(tuple(
+            ShownHand(name, referee._cards[name]) for name in referee._in_hand()))),
+                                                  ("event", item)])
+
+
 STREETS = [
     ("a street after everyone else folded",
      event(PotAwarded, lambda referee, item: len(referee._in_hand()) == 1),
@@ -308,6 +330,9 @@ HANDS = [
          item, seats=(dataclasses.replace(item.seats[0], chips=item.seats[0].chips + 1),)
          + item.seats[1:])),
      "a stack isn't what the last hand left it"),
+    ("a button named in the wrong seat", event(HandStarted),
+     replaced_with(lambda referee, item: dataclasses.replace(item, button=item.seats[1].name)),
+     "the button is"),
     ("the button skipping a player", event(HandStarted, nth_hand),
      replaced_with(lambda referee, item: dataclasses.replace(
          item, seats=item.seats[1:] + item.seats[:1], button=item.seats[1].name)),
@@ -508,7 +533,59 @@ class Learner:
 def test_an_audited_agent_still_learns_after_each_hand():
     referee = Referee(1, 2)
     learner = Learner()
+    # The fuzz agent has no hand_over, but what it's told is still checked.
     match = audited_match(referee, [learner, FuzzAgent(random.Random(1))])
     match.play_hand()
     assert [result.name for result in learner.results] == ["P1"]
-    assert not hasattr(Audited(FuzzAgent(), referee), "hand_over")
+
+
+class Told(Learner):
+    """Plays like a fuzz agent, and after each hand checks a referee catches every way what
+    it's told could be wrong, and that it's only told once a hand is over."""
+
+    def __init__(self, referee):
+        super().__init__()
+        self._referee = referee
+        self._fuzz = FuzzAgent(random.Random(2))
+        self.caught = []
+
+    def __call__(self, view):
+        if self.results:
+            with pytest.raises(RuleBroken, match="a hand that isn't over"):
+                self._referee.check_hand_over(self.results[-1])
+            self.caught.append("too soon")
+        return self._fuzz(view)
+
+    def hand_over(self, result):
+        super().hand_over(result)
+        board = result.community_cards
+        for field, wrong in [
+                ("name", "nobody"), ("community_cards", board[:-1] if board else cards("2C")),
+                ("seats", result.seats[::-1]),
+                ("seats", (dataclasses.replace(result.seats[0],
+                                               chips=result.seats[0].chips + 1),)
+                 + result.seats[1:]),
+                ("history", result.history + (None,)), ("pots", result.pots[:-1]),
+                ("shown", {} if result.shown else {result.name: ()}),
+                ("won", {**result.won, result.name: result.won[result.name] + 1})]:
+            with pytest.raises(RuleBroken, match="a hand that isn't over" if field == "name"
+                               else f"was told the wrong {field}"):
+                self._referee.check_hand_over(dataclasses.replace(result, **{field: wrong}))
+            self.caught.append(field)
+
+
+def test_what_everyone_is_told_after_each_hand_is_checked():
+    referee = Referee(1, 2)
+    told = Told(referee)
+    calling = AGENTS["calling"](random.Random(0))
+    match = audited_match(referee, [told, calling, FuzzAgent(random.Random(3))], chips=40)
+    match.run(max_hands=30)
+    referee.finish()
+    hands = len(told.results)
+    assert hands >= 10
+    # Every wrong field was caught after every hand.
+    assert told.caught.count("won") == told.caught.count("shown") == hands
+    assert told.caught.count("seats") == 2 * hands
+    # Including hands with a showdown, and hands someone won without one.
+    assert {bool(result.shown) for result in told.results} == {True, False}
+    assert told.caught.count("too soon") >= 10

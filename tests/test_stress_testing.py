@@ -7,8 +7,10 @@ import stress_testing
 import table_view
 from agents import AGENTS
 from fuzz_agent import FuzzAgent
-from game import Action
+from game import Action, Game
 from hand_history import HandHistoryWriter
+from match import MatchOver
+from player import Player
 from referee import SPOTS, HistoryCheck, Referee
 from simulation import CashSimulation, Simulation
 from stress_testing import (BLINDS, CASH, HANDS_A_CHUNK, MAX_HANDS, STACKS, STRESS_BOTS,
@@ -133,8 +135,10 @@ def test_a_failing_chunk_says_how_to_play_it_again(monkeypatch):
 
 
 def test_a_failure_in_a_worker_comes_back_naming_its_chunk():
-    chunks = list(itertools.islice(random_chunks(8), 3)) + [Chunk(CASH, ("nobody", "fuzz"), 50,
-                                                                  1, 2, 2, 1)]
+    # Short chunks to play while the failing one is sent to a worker.
+    chunks = [dataclasses.replace(chunk, units=1)
+              for chunk in itertools.islice(random_chunks(8), 3)]
+    chunks.append(Chunk(CASH, ("nobody", "fuzz"), 50, 1, 2, 2, 1))
     with pytest.raises(StressFailure, match=r"(?s)Chunk\(kind='cash', bots=\('nobody'.*"
                                             r"KeyError: 'nobody'"):
         run_stress(chunks, workers=2)
@@ -174,3 +178,38 @@ def test_a_chunk_checks_nothing_was_left_half_done(monkeypatch):
     monkeypatch.setattr(stress_testing, "Referee", Watched)
     seen = run_chunk(Chunk(TOURNAMENT, ("fuzz", "random", "calling"), 20, 1, 2, 2, 7, 30))
     assert finished == [seen["hands"]] and seen["hands"] > 2
+
+
+def test_a_cash_chunk_checks_the_stacks_every_hand_leaves(monkeypatch):
+    # Every pot pays a chip more than it holds, which the PotAwarded events don't show. A cash
+    # deal is a match of one hand, so no later hand or MatchOver shows the stacks either: only
+    # what each player is told when the hand is over.
+    real = Player.collect
+    monkeypatch.setattr(Player, "collect", lambda player, amount: real(player, amount + 1))
+    with pytest.raises(StressFailure, match="was told the wrong seats, won"):
+        run_chunk(Chunk(CASH, ("calling", "calling"), 50, 1, 2, 1, 7))
+
+
+TOURNAMENT_CHUNK = Chunk(TOURNAMENT, ("fuzz", "random", "calling"), 20, 1, 2, 2, 7, 30)
+
+
+def test_a_tournament_chunk_checks_every_game_ends(monkeypatch):
+    class Unfinished(HandHistoryWriter):
+        """Writes and passes on every event but MatchOver."""
+
+        def __call__(self, event):
+            if not isinstance(event, MatchOver):
+                super().__call__(event)
+
+    monkeypatch.setattr(stress_testing, "HandHistoryWriter", Unfinished)
+    with pytest.raises(StressFailure, match="2 tournaments were played, but 0 ended with a "
+                                            "MatchOver"):
+        run_chunk(TOURNAMENT_CHUNK)
+
+
+def test_a_tournament_chunk_checks_the_payouts_its_games_keep(monkeypatch):
+    # Leaves out the last pot, which nothing but Game.payouts shows.
+    real = Game.payouts
+    monkeypatch.setattr(Game, "payouts", property(lambda game: real.fget(game)[:-1]))
+    with pytest.raises(StressFailure, match="payouts aren't the pots it paid"):
+        run_chunk(TOURNAMENT_CHUNK)

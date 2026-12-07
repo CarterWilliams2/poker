@@ -4,7 +4,9 @@ at every table size, tournaments and duplicate cash, with a Referee checking eac
 Every hand is checked for illegal moves (Match raises IllegalActionError), for anything the
 Referee finds against the rules or the chip counts, and for a hand history that doesn't read
 back as the events played. In this process, every view of the table an agent decides from is
-checked too.
+checked too, and so is what every player is told when a hand is over, with the engine's
+stacks after it. Every tournament must end with a MatchOver, and the Payouts its game kept
+for its last hand must be the pots it paid.
 
 The work is split into chunks, each a seeded Simulation or CashSimulation of one table, played
 from its seed alone, so a chunk plays the same on any worker, and a failure names the chunk to
@@ -23,7 +25,7 @@ from agents import AGENTS
 from fuzz_agent import FuzzAgent
 from hand_history import HandHistoryWriter
 from match import MAX_PLAYERS, MIN_PLAYERS
-from referee import Audited, HistoryCheck, Referee
+from referee import Audited, HistoryCheck, Referee, RuleBroken
 from simulation import CashSimulation, Simulation, worker_pool
 
 # Every registered bot, so a new one is stress tested as soon as it's added, and the fuzz agent.
@@ -84,12 +86,20 @@ def _play(chunk: Chunk):
              for seat, bot in enumerate(chunk.bots, start=1)]
     deck = random.Random(rng.getrandbits(64))
     if chunk.kind == TOURNAMENT:
+        # Simulation hands over each game's Match once it's over, so the Payouts its game kept
+        # for the last hand can be checked. CashSimulation keeps its matches to itself.
         Simulation(seats, chunk.starting_chips, chunk.small_blind, chunk.big_blind,
-                   chunk.max_hands, rng=deck, history=writer).run(chunk.units)
+                   chunk.max_hands, rng=deck, history=writer).run(
+            chunk.units, on_game=lambda number, match: referee.check_payouts(match.game.payouts))
     else:
         CashSimulation(seats, chunk.starting_chips, chunk.small_blind, chunk.big_blind,
                        rng=deck, history=writer).run(chunk.units)
-    return referee.finish()
+    seen = referee.finish()
+    # A cash deal plays one hand a match, with no MatchOver, but every tournament must end.
+    if chunk.kind == TOURNAMENT and seen["matches over"] != chunk.units:
+        raise RuleBroken(f"{chunk.units} tournaments were played, but {seen['matches over']} "
+                         f"ended with a MatchOver")
+    return seen
 
 
 def every_table(seed: int):

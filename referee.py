@@ -14,7 +14,7 @@ from game import (Action, ActionTaken, BlindsPosted, HandStarted, PotAwarded, Sh
 from hand_evaluator import evaluate
 from hand_history import card_text, read_records, record_events
 from match import MatchEvent, MatchOver, PlayerBusted
-from table_view import ActionRecord, LegalActions, SeatView, TableView
+from table_view import ActionRecord, HandResult, LegalActions, PotResult, SeatView, TableView
 
 # The odd spots a Referee counts in seen, which stress tests check they reached.
 SPOTS = ("hands", "showdowns", "side pots", "split pots", "odd chips", "uncalled bets",
@@ -69,7 +69,7 @@ class Referee:
       acted this round, only once the bet has gone up by a full raise since. So a short
       all-in raise doesn't reopen the betting.
     - Each street is dealt only once the betting is over and two or more players are left,
-      and there's a showdown only after the river, of the hands still in.
+      and there's a showdown only after the river, of the two or more hands still in.
     - Each pot holds what everyone put in between one level and the next of what the players
       still in put in, folded players' chips over the top level going in the last one. Only
       players who put in at least its level can win it, and it goes to the best of their
@@ -85,8 +85,9 @@ class Referee:
     is checked once its hand, busted player or match is over.
 
     seen counts the odd spots in SPOTS the events went through, so a run can show what it
-    covered. check_view and check_payouts check what the engine shows players, and the
-    Payouts it keeps, against the same count.
+    covered. check_view, check_hand_over and check_payouts check what the engine shows
+    players before they act and after each hand, and the Payouts it keeps, against the same
+    count.
     """
 
     def __init__(self, small_blind: int, big_blind: int, history: HistoryCheck | None = None):
@@ -98,6 +99,8 @@ class Referee:
         self._number = 0
         # The match's players in seat order, and their chips not in the pot.
         self._table: list[str] = []
+        # The players dealt into the current or last hand, from the button.
+        self._seats: list[str] = []
         self._stacks: dict[str, int] = {}
         self._button = ""
         self._out: list[str] = []
@@ -110,6 +113,9 @@ class Referee:
         # The hand being played: None between hands, else "blinds", "betting" or "pots".
         self._phase: str | None = None
         self.last_pots: list[PotAwarded] = []
+        # What check_hand_over expects everyone dealt into the last hand to be told, once it's
+        # worked out.
+        self._result: dict | None = None
         self._handlers = {HandStarted: self._hand_started, BlindsPosted: self._blinds_posted,
                           ActionTaken: self._action_taken, StreetDealt: self._street_dealt,
                           Showdown: self._showdown, PotAwarded: self._pot_awarded,
@@ -166,6 +172,8 @@ class Referee:
                         f"{button}, is {with_chips[at:] + with_chips[:at]}")
             self._check(all(seat.chips == self._stacks[seat.name] for seat in event.seats),
                         "a stack isn't what the last hand left it")
+        # Seats run from the button.
+        self._check(event.button == names[0], f"the button is {event.button}, not {names[0]}")
         self._button = names[0]
         # Heads-up the button posts the small blind.
         self._blinds = tuple(names[:2] if len(names) == 2 else names[1:3])
@@ -354,6 +362,7 @@ class Referee:
         self._betting_over("there was a showdown")
         self._check(self._street == Street.RIVER, "a showdown came before the river")
         in_hand = self._in_hand()
+        self._check(len(in_hand) >= 2, f"there was a showdown with only {in_hand} left in")
         self._check([hand.name for hand in event.hands] == in_hand,
                     f"the showdown showed {[hand.name for hand in event.hands]}, not {in_hand}")
         self._check(all(plain(hand.cards) == plain(self._cards[hand.name])
@@ -418,7 +427,8 @@ class Referee:
         # Every bet was checked to be no more than the player had, and the pots paid were
         # checked to hold every chip put in, so these stacks are never negative and always add
         # up to what the match started with. The engine's own stacks are checked against them
-        # at the next HandStarted, at every view and at MatchOver.
+        # in what each player is told now the hand is over (check_hand_over), at the next
+        # HandStarted, at every view and at MatchOver.
         self.seen["hands"] += 1
         self.seen["side pots"] += sum(not pot.is_uncalled_bet for pot in self.last_pots) > 1
         ran_out = [name for name in self._table if name in self._start_chips
@@ -426,6 +436,7 @@ class Referee:
         # Whoever started the hand with fewer chips goes out first, in a worse place.
         self._to_bust = sorted(ran_out, key=lambda name: self._start_chips[name])
         self._phase = None
+        self._result = None
         self._check_history()
 
     def _player_busted(self, event: PlayerBusted):
@@ -494,15 +505,41 @@ class Referee:
             "community_cards": plain(self._board), "street": self._street,
             "pot": sum(self._put_in.values()), "current_bet": self._bet,
             "min_raise": self._full_raise, "small_blind": self._small_blind,
-            "big_blind": self._big_blind,
-            "seats": tuple(SeatView(name, self._stacks[name], self._round[name],
-                                    self._put_in[name], name in self._folded)
-                           for name in self._seats),
+            "big_blind": self._big_blind, "seats": self._seat_views(),
             "history": tuple(self._records), "legal": self.legal_actions(turn)}
         shown = {name: getattr(view, name) for name in expected}
         shown["hand"], shown["community_cards"] = plain(view.hand), plain(view.community_cards)
+        self._check_fields(f"{turn} was shown", shown, expected)
+
+    def check_hand_over(self, result: HandResult):
+        """Checks what a player is told once a hand is over: the board, every stack and what
+        each player won, the actions, the pots, and the hands shown if there was a showdown."""
+        self._check(self._phase is None and result.name in self._seats,
+                    f"{result.name} was told about a hand that isn't over or they weren't in")
+        if self._result is None:
+            # The same for everyone dealt in, so worked out once a hand.
+            in_hand = self._in_hand()
+            self._result = {
+                "community_cards": plain(self._board), "seats": self._seat_views(),
+                "history": tuple(self._records),
+                "pots": tuple(PotResult(pot.amount, pot.winners) for pot in self.last_pots),
+                "shown": {name: plain(self._cards[name]) for name in in_hand}
+                if len(in_hand) > 1 else {},
+                "won": {name: self._stacks[name] - self._start_chips[name]
+                        for name in self._seats}}
+        expected = self._result
+        told = {name: getattr(result, name) for name in expected}
+        told["community_cards"] = plain(result.community_cards)
+        told["shown"] = {name: plain(cards) for name, cards in result.shown.items()}
+        self._check_fields(f"{result.name} was told", told, expected)
+
+    def _seat_views(self):
+        return tuple(SeatView(name, self._stacks[name], self._round[name], self._put_in[name],
+                              name in self._folded) for name in self._seats)
+
+    def _check_fields(self, who: str, shown: dict, expected: dict):
         different = [name for name in expected if shown[name] != expected[name]]
-        self._check(not different, f"{turn} was shown the wrong {', '.join(different)}: "
+        self._check(not different, f"{who} the wrong {', '.join(different)}: "
                                    f"{[shown[name] for name in different]}, not "
                                    f"{[expected[name] for name in different]}")
 
@@ -517,17 +554,21 @@ class Referee:
 
 
 class Audited:
-    """An agent that has a Referee check every view of the table it's given before deciding.
-    Only for a Match playing in this process with the referee as its on_event, so the referee
-    has seen every event up to the decision."""
+    """An agent that has a Referee check every view of the table it's given before deciding,
+    and what it's told after every hand before passing that on to the agent's own hand_over,
+    if it has one. Only for a Match playing in this process with the referee as its on_event,
+    so the referee has seen every event up to the decision or the end of the hand."""
 
     def __init__(self, agent, referee: Referee):
         self._agent = agent
         self._referee = referee
-        hand_over = getattr(agent, "hand_over", None)
-        if hand_over:
-            self.hand_over = hand_over
+        self._hand_over = getattr(agent, "hand_over", None)
 
     def __call__(self, view: TableView):
         self._referee.check_view(view)
         return self._agent(view)
+
+    def hand_over(self, result: HandResult):
+        self._referee.check_hand_over(result)
+        if self._hand_over:
+            self._hand_over(result)
