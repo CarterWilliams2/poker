@@ -262,16 +262,19 @@ def test_an_error_in_a_worker_comes_back_and_stops_the_workers():
 def test_independent_seeding_is_pinned():
     # Recorded when workers were added. A change here changes every seeded run with workers,
     # so make it on purpose. The default without workers is pinned in test_hand_strength_agent.
+    # The tournament was recorded again when heads-up play started giving the button to the
+    # last big blind, and folded small blinds started getting back what a short all-in big
+    # blind couldn't win. Cash deals don't change: each is one hand from full stacks.
     assert cash(1, 1)[0]["Tuned"] == [0.0, 0.75, -24.75, 7.0, -0.25, 0.75, -0.25, -1.0, 0.75,
                                       -0.25, 0.0, 0.0]
     assert cash(3, 1, duplicate=False)[0]["Tuned"] == [-9.0, 0.5, 1.0, 0.5, -1.0, 0.5, -0.5,
                                                        0.5, -1.0, 0.5, 4.5, 0.5]
     outcome, _, _, hands, _, _ = tournament(1, 1)
-    assert outcome == {"Tuned": (4, [4, 2, 1, 1, 4, 4, 1, 1]),
-                       "Tight": (2, [3, 1, 4, 2, 2, 1, 2, 2]),
+    assert outcome == {"Tuned": (3, [4, 2, 1, 1, 4, 4, 1, 2]),
+                       "Tight": (2, [3, 1, 4, 2, 2, 2, 2, 1]),
                        "Random": (1, [1, 3, 2, 4, 3, 3, 3, 3]),
-                       "Aggressive": (1, [2, 4, 3, 3, 1, 2, 4, 4])}
-    assert hands == 100
+                       "Aggressive": (2, [2, 4, 3, 3, 1, 1, 4, 4])}
+    assert hands == 184
 
 
 def test_a_deals_replays_get_the_same_cards_from_each_seat():
