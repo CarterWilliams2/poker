@@ -87,13 +87,21 @@ test('a new street is the newest thing until someone acts', () => {
   expect(latestOf(handLog(SPLIT_POT, 5))).toEqual(['flop'])
 })
 
-test('a pot with one winner is won, and the players who run out are listed', () => {
+test('each pot is won and named, and the players who run out are listed', () => {
   const log = handLog(SPLIT_POT, 28)
   expect(written(log).at(-1)!.slice(-4)).toEqual([
-    'Calling 3 wins 27: 2',
-    'Calling 3 wins 2: 0',
+    'Calling 3 wins 27 from the main pot: 2',
+    'Calling 3 wins 2 from side pot 1: 0',
     'Random 2 is out, in 3rd place: 0',
     'Random 1 is out, in 2nd place: 0',
+  ])
+})
+
+test('a side pot can go to a different player from the main pot', () => {
+  const full = SAMPLES['../../fixtures/full-table.json']
+  expect(written(handLog(full, 35)).at(-1)!.slice(-2)).toEqual([
+    'Random 1 wins 3 from the main pot: 58',
+    'Random 3 wins 58 from side pot 1: 0',
   ])
 })
 
@@ -116,21 +124,23 @@ test('places from 4th down end in th', () => {
 })
 
 test('a hand that ends with a fold has no showdown', () => {
-  expect(HEADS_UP[3].type).toBe('pot')
-  expect(written(handLog(HEADS_UP, 3))).toEqual([
+  expect(HEADS_UP[4].type).toBe('pot')
+  expect(written(handLog(HEADS_UP, 4))).toEqual([
     [
       'preflop',
       'Random 1 posts a small blind of 1: 1',
       'Calling 2 posts a big blind of 2: 3',
       'Random 1 folds: 3',
-      'Calling 2 wins 3: 0',
+      // The chip the small blind didn't call isn't won: it goes back first.
+      'Calling 2 gets back 1 that nobody called: 2',
+      'Calling 2 wins 2: 0',
     ],
   ])
 })
 
 test('the next hand starts a new log', () => {
-  expect(HEADS_UP[4].type).toBe('hand_start')
-  const log = handLog(HEADS_UP, 4)
+  expect(HEADS_UP[5].type).toBe('hand_start')
+  const log = handLog(HEADS_UP, 5)
   expect(log!.hand).toBe(2)
   expect(written(log)).toEqual([
     ['preflop', 'Calling 2 posts a small blind of 1: 1', 'Random 1 posts a big blind of 2: 3'],
@@ -156,7 +166,7 @@ test('logs everything that happens in every sample, once, with the pot as the ta
       const expected = messages.slice(start, index + 1).reduce((total, { type, ...rest }) => {
         if (type === 'hand_start') return total + 2
         if (type === 'showdown') return total + (rest as { hands: unknown[] }).hands.length
-        return total + (['action', 'pot', 'busted'].includes(type) ? 1 : 0)
+        return total + (['action', 'returned', 'pot', 'busted'].includes(type) ? 1 : 0)
       }, 0)
       expect(lines).toHaveLength(expected)
       // The newest line's pot is the table's. A new street only moves bets into the middle, and the
@@ -176,13 +186,17 @@ test('says what you did as you would say it', () => {
   )
   const yours = lines.filter((line) => line.name === 'You').map((line) => line.text)
   expect(new Set(yours.map((text) => text.split(' ')[0]))).toEqual(
-    new Set(['post', 'call', 'raise', 'bet', 'check', 'fold', 'show', 'win', 'are']),
+    new Set(['post', 'call', 'raise', 'bet', 'check', 'fold', 'show', 'get', 'win', 'are']),
   )
   expect(yours).toContain('raise to 4')
   expect(yours).toContain('bet 2')
+  expect(yours).toContain('get back 1 that nobody called')
+  expect(yours).toContain('win 30 from the main pot')
   expect(yours).toContain('are out, in 2nd place')
   // Everyone else is spoken of as before.
   for (const { name, text } of lines.filter((line) => line.name !== 'You')) {
-    expect(`${name} ${text} `).toMatch(/ (posts|calls|raises|bets|checks|folds|shows|wins|is) /)
+    expect(`${name} ${text} `).toMatch(
+      / (posts|calls|raises|bets|checks|folds|shows|gets|wins|is) /,
+    )
   }
 })

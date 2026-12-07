@@ -293,6 +293,45 @@ code {
   color: #2b1d00;
 }
 
+/* The winners of the pot being paid, with a gold ring round their nameplate to go with the gold
+   bubble naming their hand. */
+.seat.winning .nameplate {
+  box-shadow:
+    0 0 0 0.15em #f2c14e,
+    0 0.15em 0.4em rgb(0 0 0 / 50%);
+}
+
+/* While a pot won at a showdown is paid, the five cards that make each winner's hand are ringed in
+   gold, and every other card on the table is dimmed. */
+.felt .card.best {
+  box-shadow:
+    0 0 0 0.2em #f2c14e,
+    0 0.25em 0.6em rgb(0 0 0 / 35%);
+}
+
+.felt .card.dim {
+  filter: brightness(0.5);
+}
+
+/* What the chips leaving the middle are for, under the board. It's out of the flow, so the board
+   stays put, and wraps rather than reaching the seats. */
+.payout {
+  position: absolute;
+  top: calc(100% + 0.5em);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 22em;
+  margin: 0;
+  padding: 0.1em 0.8em;
+  border-radius: 0.8em;
+  background: rgb(0 0 0 / 35%);
+  font-size: 0.85em;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
+}
+
 /* A bet sits in front of its player, between them and the middle. The first translate makes a big
    bet grow away from its player. */
 .bet {
@@ -336,6 +375,50 @@ code {
 
   to {
     translate: calc(var(--across) * (50% - 19.9em)) calc(var(--down) * -8.5em - 2.9em);
+    opacity: 0;
+  }
+}
+
+/* A pot's chips going to a winner: the sweep backwards, from the pot to in front of them, where
+   they fade into their stack, which already counts them. After a hand that everyone else folded,
+   the bets are swept in at the same time, so these wait for them to arrive. */
+.bet.paid {
+  animation: pay calc(0.6s / var(--speed)) ease-out both;
+}
+
+.felt.sweeping .bet.paid {
+  animation-delay: calc(0.5s / var(--speed));
+}
+
+@keyframes pay {
+  from {
+    translate: calc(var(--across) * (50% - 19.9em)) calc(var(--down) * -8.5em - 2.9em);
+    opacity: 0;
+  }
+
+  25%,
+  75% {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+  }
+}
+
+/* A bet nobody called going back from in front of its player into their stack, undoing the shift
+   that put it in front of them. It never goes near the pot, since it was never won. */
+.bet.returning {
+  animation: give-back calc(0.6s / var(--speed)) ease-in forwards;
+}
+
+@keyframes give-back {
+  70% {
+    opacity: 1;
+  }
+
+  to {
+    translate: calc(var(--across) * 7em) calc(var(--down) * 5.9em);
     opacity: 0;
   }
 }

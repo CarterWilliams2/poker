@@ -32,8 +32,21 @@ export type ActionMessage = {
   table: TableState
 }
 
-// A player's cards at the showdown, and the name of the best hand they make, like "Two Pair".
-export type ShownHand = { name: string; cards: string[]; hand: string }
+// A player's cards at the showdown, the name of the best hand they make, like "Two Pair", and the
+// five cards that make it, from their cards and the board.
+export type ShownHand = { name: string; cards: string[]; hand: string; best: string[] }
+
+// A pot won by the players in `winners`, who each got the chips at the same place in `shares`.
+export type PotMessage = {
+  type: 'pot'
+  amount: number
+  winners: string[]
+  shares: number[]
+  table: TableState
+}
+
+// Chips nobody called, going back to the player who bet them. They aren't won.
+export type ReturnedMessage = { type: 'returned'; name: string; amount: number; table: TableState }
 
 // Where a player finished, from first to last.
 export type Standing = { name: string; chips: number; place: number }
@@ -55,7 +68,8 @@ export type TableMessage =
   | ActionMessage
   | { type: 'street'; street: string; cards: string[]; table: TableState }
   | { type: 'showdown'; hands: ShownHand[]; table: TableState }
-  | { type: 'pot'; amount: number; winners: string[]; table: TableState }
+  | ReturnedMessage
+  | PotMessage
   | { type: 'busted'; name: string; place: number; table: TableState }
   | { type: 'match_over'; hands_played: number; standings: Standing[]; table: TableState }
   | { type: 'match_start' | 'hand_start'; table: TableState }

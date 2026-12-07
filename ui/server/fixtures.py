@@ -14,12 +14,15 @@ FOLDER = Path(__file__).resolve().parents[1] / "fixtures"
 # team retuning the strength agent doesn't change them. tests/test_fixtures.py checks that each one
 # still shows what its comment says.
 SAMPLES = {
-    # Every kind of message, at the smallest table.
+    # Every kind of message, at the smallest table, including a big blind getting back the chip
+    # the small blind never called.
     "heads-up": {"bots": ["random", "calling"], "chips": 10, "seed": 576},
     # A pot split with an odd chip left over.
     "split-pot": {"bots": ["random", "random", "calling"], "chips": 10, "seed": 2826},
-    # At the biggest table, a side pot won by a different player, and two players busting at once.
-    "full-table": {"bots": ["random"] * 6 + ["calling"] * 2, "chips": 40, "seed": 327},
+    # At the biggest table, a showdown between six players, five of them busting at once, a bet
+    # nobody called going back before the rest of the board is dealt, and a side pot won by a
+    # different player from the main pot.
+    "full-table": {"bots": ["random"] * 6 + ["calling"] * 2, "chips": 40, "seed": 1264},
     # One hand at each of the other table sizes, so the review page draws all of them. Each has a
     # moment with every seat betting and goes on to a showdown on the river.
     "four-seats": {"bots": ["aggressive", "random", "random", "calling"],

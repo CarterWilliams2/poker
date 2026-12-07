@@ -61,14 +61,24 @@ test("shows each player's last action this betting round", () => {
   expect(figures[5].querySelectorAll('.bubble, .swept')).toHaveLength(0)
 })
 
+test('shows the hands at a showdown, and each pot as it is paid', () => {
+  const figures = page.querySelectorAll('[id="split-pot"] figure')
+  const hands = [...figures[8].querySelectorAll('.bubble')].map((bubble) => bubble.textContent)
+  expect(hands).toEqual(['Three Of A Kind', 'Three Of A Kind'])
+  expect(figures[8].querySelector('.payout')).toBeNull()
+  expect(figures[9].querySelector('.payout')!.textContent).toBe('Calling 3 and Random 1 split 21')
+  expect(figures[9].querySelectorAll('.winning')).toHaveLength(2)
+  expect(figures[9].querySelectorAll('.card.best').length).toBeGreaterThan(0)
+})
+
 test('goes through every table size, smallest first', () => {
   const headings = [...page.querySelectorAll('h2')].map((heading) => heading.textContent)
   // The game played from your seat is the second with 3 seats.
   expect(headings.map((heading) => Number(heading!.match(/(\d+) seats/)![1]))).toEqual([
     2, 3, 3, 4, 5, 6, 7, 8,
   ])
-  expect(headings[0]).toBe('heads-up: 2 seats, 16 states')
-  expect(headings[1]).toBe('playing: 3 seats, 101 states')
+  expect(headings[0]).toBe('heads-up: 2 seats, 17 states')
+  expect(headings[1]).toBe('playing: 3 seats, 103 states')
 })
 
 test('links to each sample', () => {

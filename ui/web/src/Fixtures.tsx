@@ -1,4 +1,4 @@
-import { bubblesAt, type Bubbles } from './events.ts'
+import { bubblesAt, payoutAt, type Bubbles, type Payout } from './events.ts'
 import type { TableMessage } from './protocol.ts'
 import Table from './Table.tsx'
 
@@ -41,6 +41,7 @@ export default function Fixtures() {
                 number={index + 1}
                 message={message}
                 bubbles={bubblesAt(messages, index)}
+                payout={payoutAt(messages, index)}
               />
             ))}
           </div>
@@ -50,18 +51,18 @@ export default function Fixtures() {
   )
 }
 
-type StateProps = { number: number; message: TableMessage; bubbles: Bubbles }
+type StateProps = { number: number; message: TableMessage; bubbles: Bubbles; payout: Payout | null }
 
 // One message: what happened, then the table as it stands afterwards, with what each player last
-// did this betting round.
-function State({ number, message, bubbles }: StateProps) {
+// did this betting round, or the hand they showed, and any pot being paid.
+function State({ number, message, bubbles, payout }: StateProps) {
   const { table, ...event } = message
   return (
     <figure className="fixture-state">
       <figcaption>
         {number}. <code>{JSON.stringify(event)}</code>
       </figcaption>
-      <Table table={table} bubbles={bubbles} />
+      <Table table={table} bubbles={bubbles} payout={payout} />
     </figure>
   )
 }

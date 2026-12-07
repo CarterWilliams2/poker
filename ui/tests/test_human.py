@@ -17,7 +17,7 @@ from server.app import NOT_TEXT, create_app, pass_moves
 from server.engine import AGENTS, Action, Match
 from server.human import OPPONENTS, YOU, HumanAgent, PlayerLeft, PlayGame, PlaySettings
 from server.watch import parse
-from test_watch import PATIENCE, chips_on_table, receive, seat, serving
+from test_watch import PATIENCE, chips_on_table, pots_paid, receive, seat, serving
 
 CARD = re.compile(r"(10|[2-9JQKA])[HDCS]")
 
@@ -167,7 +167,7 @@ def engine_game(choose, opponents, chips, seed):
             "actions": [(player.name, action.value, amount)
                         for player, _, action, amount in game.history],
             "board": [card.value + card.suit for card in game.community_cards],
-            "pots": [[amount, [winner.name for winner in winners]] for amount, winners in pots],
+            **pots_paid(game.payouts),
             "chips": {player.name: player.chips for player in match.players},
             "shown": {player.name: [card.value + card.suit for card in player.hand]
                       for player in left} if len(left) > 1 else {},
@@ -182,9 +182,12 @@ def reported_game(messages):
     for message in messages:
         table = message["table"]
         if message["type"] == "hand_start":
-            hands.append({"actions": [], "board": [], "pots": [], "chips": {}, "shown": {}})
+            hands.append({"actions": [], "board": [], "pots": [], "returned": [], "chips": {},
+                          "shown": {}})
         elif message["type"] == "action":
             hands[-1]["actions"].append((message["name"], message["action"], message["amount"]))
+        elif message["type"] == "returned":
+            hands[-1]["returned"].append([message["name"], message["amount"]])
         elif message["type"] == "showdown":
             hands[-1]["shown"] = {entry["name"]: entry["cards"] for entry in message["hands"]}
         elif message["type"] == "pot":
@@ -197,6 +200,46 @@ def reported_game(messages):
                        seat(message["table"], YOU)["cards"])
                       for message in messages if message["type"] == "your_turn"],
             "standings": [entry["name"] for entry in messages[-1]["standings"]]}
+
+
+# Many seeded games, against short and deep stacks, with every way of playing.
+HIDDEN_CARD_GAMES = [(choose, opponents, chips, seed)
+                     for choose in (caller, folder, every_third_hand_folds, raiser)
+                     for opponents, chips in ((["random", "calling"], 10),
+                                              (["aggressive", "random", "calling"], 20),
+                                              (["random", "random", "random", "calling",
+                                                "aggressive", "random", "calling"], 30))
+                     for seed in range(6)]
+
+
+def test_a_bots_cards_are_only_ever_sent_once_the_engine_shows_them_down():
+    """Checks every message of many games against the same games played on the engine directly,
+    so that who shows down comes from the engine rather than from the messages. A bot that folds,
+    or wins with everyone else folded, never shows its cards, in any message: not the showdown, its
+    best five cards or the pots."""
+    seen = set()
+    for choose, opponents, chips, seed in HIDDEN_CARD_GAMES:
+        played = engine_game(choose, opponents, chips, seed)["hands"]
+        allowed_from_showdown = set()
+        for message in play(choose, opponents=opponents, chips=chips, seed=seed):
+            table = message["table"]
+            if message["type"] == "hand_start":
+                hand = played[table["hand"] - 1]
+                allowed_from_showdown = set()
+                bots_shown = set(hand["shown"]) - {YOU}
+                bots_folded = {name for name, action, _ in hand["actions"]
+                               if action == "fold" and name != YOU}
+                seen.update(["a bot showed down"] if bots_shown else [])
+                seen.update(["a bot folded"] if bots_folded else [])
+                if not hand["shown"] and hand["pots"][0][1] != [YOU]:
+                    seen.add("a bot won with everyone else folded")
+            if message["type"] == "showdown":
+                shown = {entry["name"]: entry["cards"] for entry in message["hands"]}
+                assert shown == hand["shown"]
+                allowed_from_showdown = {card for cards in hand["shown"].values() for card in cards}
+            allowed = {*(seat(table, YOU)["cards"] or []), *table["board"], *allowed_from_showdown}
+            assert set(card_texts_in(message)) <= allowed, message
+    assert seen == {"a bot showed down", "a bot folded", "a bot won with everyone else folded"}
 
 
 @pytest.mark.parametrize("choose, opponents, chips, seed", [
@@ -218,11 +261,11 @@ def test_the_messages_match_what_the_engine_did(choose, opponents, chips, seed):
 
 def test_messages_come_in_order_with_your_move_right_after_your_turn(games):
     letters = {"match_start": "M", "hand_start": "H", "action": "a", "street": "s", "showdown": "S",
-               "pot": "p", "busted": "b", "match_over": "O", "your_turn": "T"}
+               "returned": "r", "pot": "p", "busted": "b", "match_over": "O", "your_turn": "T"}
     for messages in games:
         order = "".join("y" if message["type"] == "action" and message["name"] == YOU
                         else letters[message["type"]] for message in messages)
-        assert re.fullmatch(r"M(H(Ty|[as])*S?p+b*)+O", order), order
+        assert re.fullmatch(r"M(H(Ty|[as])*r?s*S?p+b*)+O", order), order
 
 
 def test_your_turn_changes_nothing_on_the_table_and_says_what_you_can_do(games):

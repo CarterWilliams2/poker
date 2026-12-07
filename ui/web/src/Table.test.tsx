@@ -1,6 +1,7 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, test } from 'vitest'
 import { cardName } from './cards.ts'
+import type { Payout } from './events.ts'
 import type { SeatState, TableMessage, TableState } from './protocol.ts'
 import Table from './Table.tsx'
 
@@ -144,6 +145,119 @@ test('animations go at normal speed unless told otherwise', () => {
   expect(speed()).toBe('1')
   rerender(<Table table={table()} speed={0.5} />)
   expect(speed()).toBe('0.5')
+})
+
+// Tuned 1 has won 30 with the ace and king in their hand and three cards from the board.
+const WON_AT_SHOWDOWN: Payout = {
+  caption: 'Tuned 1 wins 30',
+  chips: { 'Tuned 1': 30 },
+  winners: ['Tuned 1'],
+  best: ['AS', 'KS', 'QS', 'JS', '10S'],
+}
+
+const shownDown = () =>
+  table({
+    street: 'showdown',
+    board: ['QS', 'JS', '10S', '2D', '3C'],
+    seats: [
+      seat('Tuned 1', { chips: 130, cards: ['AS', 'KS'] }),
+      seat('Random 2', { chips: 70, cards: ['QH', 'QD'] }),
+    ],
+  })
+
+// Each card in a section of the page by its name, with whether it's picked out or dimmed.
+function looksIn(section: HTMLElement) {
+  return within(section)
+    .queryAllByRole('img', { name: / of / })
+    .map((card) => {
+      const look = ['best', 'dim'].find((name) => card.classList.contains(name))
+      return look ? `${card.getAttribute('aria-label')} ${look}` : card.getAttribute('aria-label')
+    })
+}
+
+test('paying a pot says what was won under the board, and rings its winners', () => {
+  render(<Table table={shownDown()} payout={WON_AT_SHOWDOWN} />)
+  expect(screen.getByText('Tuned 1 wins 30').className).toBe('payout')
+  expect(seatOf('Tuned 1').className).toBe('seat winning')
+  expect(seatOf('Random 2').className).toBe('seat')
+})
+
+test('picks out the five cards that won and dims every other card on the table', () => {
+  render(<Table table={shownDown()} payout={WON_AT_SHOWDOWN} />)
+  expect(looksIn(screen.getByRole('group', { name: 'Board' }))).toEqual([
+    'Queen of spades best',
+    'Jack of spades best',
+    '10 of spades best',
+    '2 of diamonds dim',
+    '3 of clubs dim',
+  ])
+  expect(looksIn(seatOf('Tuned 1'))).toEqual(['Ace of spades best', 'King of spades best'])
+  expect(looksIn(seatOf('Random 2'))).toEqual(['Queen of hearts dim', 'Queen of diamonds dim'])
+})
+
+test('a pot won without a showdown picks out no cards', () => {
+  render(<Table table={shownDown()} payout={{ ...WON_AT_SHOWDOWN, best: [] }} />)
+  expect(screen.getByText('Tuned 1 wins 30')).toBeTruthy()
+  expect(document.querySelectorAll('.card.best, .card.dim')).toHaveLength(0)
+  expect(seatOf('Tuned 1').className).toBe('seat winning')
+})
+
+test('the chips won slide from the middle to each winner, hidden from screen readers', () => {
+  const split = { ...WON_AT_SHOWDOWN, winners: ['Tuned 1', 'Random 2'] }
+  render(
+    <Table table={shownDown()} payout={{ ...split, chips: { 'Tuned 1': 16, 'Random 2': 15 } }} />,
+  )
+  const paidTo = (name: string) => seatOf(name).querySelector('.bet.paid')!
+  expect(paidTo('Tuned 1').textContent).toBe('16')
+  expect(paidTo('Random 2').textContent).toBe('15')
+  expect(paidTo('Tuned 1').getAttribute('aria-hidden')).toBe('true')
+  expect(document.querySelectorAll('.bet.returning')).toHaveLength(0)
+  expect(seatOf('Random 2').className).toBe('seat winning')
+})
+
+test('a bet going back slides back to its player, who is not shown winning anything', () => {
+  const returned: Payout = {
+    caption: 'Random 2 gets back 8 that nobody called',
+    chips: { 'Random 2': 8 },
+    winners: [],
+    best: [],
+  }
+  render(
+    <Table
+      table={table({ seats: [seat('Tuned 1'), seat('Random 2', { bet: 2 })] })}
+      payout={returned}
+    />,
+  )
+  expect(screen.getByText('Random 2 gets back 8 that nobody called').className).toBe('payout')
+  const back = seatOf('Random 2').querySelector('.bet.returning')!
+  expect(back.textContent).toBe('8')
+  expect(back.getAttribute('aria-hidden')).toBe('true')
+  expect(document.querySelectorAll('.winning, .bet.paid')).toHaveLength(0)
+  // What's still in front of them stays there.
+  expect(betIn(seatOf('Random 2'))).toBe('2')
+})
+
+test('nothing is paid out without a payout', () => {
+  render(<Table table={shownDown()} />)
+  expect(
+    document.querySelectorAll('.payout, .winning, .paid, .returning, .best, .dim'),
+  ).toHaveLength(0)
+})
+
+test('chips paid out wait while bets are still sliding into the middle', () => {
+  const felt = () => screen.getByRole('region', { name: 'Table' }).firstElementChild!
+  const { rerender } = render(<Table table={shownDown()} payout={WON_AT_SHOWDOWN} />)
+  expect(felt().className).toBe('felt')
+  rerender(<Table table={shownDown()} payout={WON_AT_SHOWDOWN} swept={{ 'Random 2': 4 }} />)
+  expect(felt().className).toBe('felt sweeping')
+})
+
+test("from the showdown on, a player's bubble names their hand", () => {
+  const bubbles = { 'Tuned 1': { text: 'Straight Flush', latest: true } }
+  const { rerender } = render(<Table table={shownDown()} bubbles={bubbles} />)
+  expect(within(seatOf('Tuned 1')).getByTitle('Hand').textContent).toBe('Straight Flush')
+  rerender(<Table table={table()} bubbles={bubbles} />)
+  expect(within(seatOf('Tuned 1')).getByTitle('Last action')).toBeTruthy()
 })
 
 test('there is no dealer button before the first hand', () => {

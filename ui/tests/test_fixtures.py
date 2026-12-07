@@ -26,7 +26,8 @@ def test_the_samples_are_what_the_server_sends(tmp_path):
 def test_the_heads_up_sample_has_every_kind_of_message():
     messages = sample("heads-up")
     assert {message["type"] for message in messages} == {
-        "match_start", "hand_start", "action", "street", "showdown", "pot", "busted", "match_over"}
+        "match_start", "hand_start", "action", "street", "showdown", "returned", "pot", "busted",
+        "match_over"}
     assert {message["action"] for message in messages if message["type"] == "action"} == {
         "fold", "check", "call", "raise"}
     assert {message["street"] for message in messages if message["type"] == "street"} == {
@@ -58,6 +59,13 @@ def test_the_full_table_sample_has_a_side_pot_and_two_players_busting_at_once():
     assert side_pot and two_busted
 
 
+def test_the_full_table_sample_gives_back_a_bet_before_dealing_the_rest_of_the_board():
+    messages = sample("full-table")
+    assert any(message["type"] == "returned" and following["type"] == "street"
+               for message, following in zip(messages, messages[1:]))
+    assert max(len(message.get("hands", [])) for message in messages) >= 6
+
+
 def test_there_is_a_sample_for_every_table_size():
     sizes = [len(sample(name)[0]["table"]["seats"]) for name in SAMPLES]
     assert sorted(sizes) == list(range(MIN_PLAYERS, MAX_PLAYERS + 1))
@@ -82,7 +90,8 @@ def test_the_protocol_describes_every_message_in_the_samples(name):
     for message in sample(name):
         assert f"`{message['type']}`" in protocol
         for field in (*message, *message["table"], *message["table"]["seats"][0],
-                      *message.get("legal", {})):
+                      *message.get("legal", {}), *message.get("hands", [{}])[0],
+                      *message.get("standings", [{}])[0]):
             assert f"`{field}`" in protocol, field
 
 

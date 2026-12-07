@@ -3,7 +3,8 @@ import random
 from typing import Callable, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from server.cards import card_text
-from server.engine import AGENTS, MAX_PLAYERS, MIN_PLAYERS, Match, TableView, evaluate, hand_name
+from server.engine import (AGENTS, MAX_PLAYERS, MIN_PLAYERS, Match, PotAwarded, Showdown, TableView,
+                           best_five, evaluate, hand_name)
 
 # How many cards are on the board once each street has been dealt.
 BOARD_SIZES = {"flop": 3, "turn": 4, "river": 5}
@@ -76,7 +77,9 @@ class MatchReporter:
     to decide, and again when the hand ends, and reports what has happened since the last look.
     _table is the table as of the last message. It can't simply be read from the game, because the
     game may have moved on: a call that ends a betting round is only seen once the next street has
-    cleared the bets, and the last action of a hand only once the winners have been paid.
+    cleared the bets, and the last action of a hand only once the winners have been paid. How the
+    hand ended, who showed down and what each pot paid, comes from the engine's events, which it
+    sends before play_hand returns.
 
     With a viewer, it reports the match as the player of that name sees it: everyone else's cards
     stay face down until a showdown, and the match ends when the viewer runs out of chips. Without
@@ -90,7 +93,8 @@ class MatchReporter:
         self._seed = seed
         self._send = send
         self._match = Match([(name, self._looking_first(agent)) for name, agent in seats],
-                            settings.chips, settings.small_blind, settings.big_blind, rng=deck_rng)
+                            settings.chips, settings.small_blind, settings.big_blind, rng=deck_rng,
+                            on_event=self._hear)
         self._viewer = next((p for p in self._match.players if p.name == viewer), None)
         self._seats = {player.name: {"name": player.name, "chips": player.chips, "bet": 0,
                                      "cards": [], "folded": False, "place": None}
@@ -103,6 +107,17 @@ class MatchReporter:
         self._stacks = {player.name: player.chips for player in self._match.players}
         self._hand_started = False
         self._actions_reported = 0
+        # The hand's Showdown, if it had one, and its PotAwardeds in the order they came.
+        self._showdown = None
+        self._pots = []
+
+    def _hear(self, event):
+        # Every other event is either reported from the game itself or holds cards that may be
+        # hidden, so only these two are kept.
+        if isinstance(event, Showdown):
+            self._showdown = event
+        elif isinstance(event, PotAwarded):
+            self._pots.append(event)
 
     def _looking_first(self, agent):
         def decide(view):
@@ -115,7 +130,8 @@ class MatchReporter:
         match = self._match
         while not (match.is_over() or match.hands_played == self._max_hands
                    or self._viewer in match.eliminated):
-            self._finish_hand(match.play_hand())
+            match.play_hand()
+            self._finish_hand()
         self._report("match_over", hands_played=match.hands_played,
                      standings=[{"name": player.name, "chips": player.chips, "place": place}
                                 for place, player in enumerate(match.standings(), start=1)])
@@ -134,13 +150,19 @@ class MatchReporter:
         """Reports everything that has happened since the last look. That can't be more than one
         action, because the game asks for each one, but it can be several streets: nobody is
         asked anything once all but one of the players are all-in."""
+        self._report_actions()
+        self._report_streets()
+
+    def _report_actions(self):
         game = self._match.game
         if not self._hand_started:
             self._start_hand()
         for player, _, action, amount in game.history[self._actions_reported:]:
             self._report_action(player, action.value, amount)
             self._actions_reported += 1
-        board = card_texts(game.community_cards)
+
+    def _report_streets(self):
+        board = card_texts(self._match.game.community_cards)
         for street, size in BOARD_SIZES.items():
             if len(self._table["board"]) < size <= len(board):
                 self._report_street(street, board[:size])
@@ -196,38 +218,59 @@ class MatchReporter:
         self._table.update(street=street, board=board)
         self._report("street", street=street, cards=new_cards)
 
-    def _finish_hand(self, results: list):
-        self._look()
-        game = self._match.game
-        in_hand = [player for player in game.seated if not player.folded]
+    def _finish_hand(self):
+        # The betting is over once the last action is in, so a bet nobody called goes back before
+        # any streets dealt after it, the way a dealer would hand it back.
+        self._report_actions()
+        self._report_returned(self._pots[-1])
+        self._report_streets()
         self._clear_bets()
-        if len(in_hand) > 1:
-            self._report_showdown(in_hand, game.community_cards)
-        for amount, winners in results:
-            self._report_pot(amount, winners)
+        if self._showdown is not None:
+            self._report_showdown(self._showdown, self._match.game.community_cards)
+        for pot in self._pots:
+            if not pot.is_uncalled_bet:
+                self._report_pot(pot)
         self._report_busts()
         self._stacks = {player.name: player.chips for player in self._match.players}
         self._hand_started = False
         self._actions_reported = 0
+        self._showdown = None
+        self._pots = []
 
-    def _report_showdown(self, in_hand: list, board: list):
+    def _report_returned(self, last_pot: PotAwarded):
+        # Only the last pot can hold chips nobody called, and they're its one winner's own bet, so
+        # they come out of what's still in front of them.
+        if last_pot.uncalled == 0:
+            return
+        seat = self._seats[last_pot.winners[0]]
+        seat["chips"] += last_pot.uncalled
+        seat["bet"] -= last_pot.uncalled
+        self._table["pot"] -= last_pot.uncalled
+        self._report("returned", name=seat["name"], amount=last_pot.uncalled)
+
+    def _report_showdown(self, showdown: Showdown, board: list):
         self._table["street"] = "showdown"
-        # Turns over the cards of everyone still in. When watching, they were face up already.
-        for player in in_hand:
-            self._seats[player.name]["cards"] = card_texts(player.hand)
-        self._report("showdown", hands=[{"name": player.name, "cards": card_texts(player.hand),
-                                         "hand": hand_name(evaluate(player.hand + board))}
-                                        for player in in_hand])
+        hands = []
+        for shown in showdown.hands:
+            # Hole cards first, so that when they play as well as a board card would, best_five
+            # picks the player's own.
+            seven_cards = [*shown.cards, *board]
+            hands.append({"name": shown.name, "cards": card_texts(shown.cards),
+                          "hand": hand_name(evaluate(seven_cards)),
+                          "best": card_texts(best_five(seven_cards))})
+            # Turns over the cards of everyone still in. When watching, they were face up already.
+            self._seats[shown.name]["cards"] = card_texts(shown.cards)
+        self._report("showdown", hands=hands)
 
-    def _report_pot(self, amount: int, winners: list):
-        # Pays out the way the engine does, which only reports each pot's total: an even share
-        # each, and any odd chips to the first winner.
-        share, odd_chips = divmod(amount, len(winners))
-        for winner in winners:
-            self._seats[winner.name]["chips"] += share
-        self._seats[winners[0].name]["chips"] += odd_chips
+    def _report_pot(self, pot: PotAwarded):
+        # Chips nobody called went back before the showdown, so they aren't part of what was won.
+        # They're always the first winner's, as the only one.
+        shares = [pot.shares[0] - pot.uncalled, *pot.shares[1:]]
+        for winner, share in zip(pot.winners, shares):
+            self._seats[winner]["chips"] += share
+        amount = pot.amount - pot.uncalled
         self._table["pot"] -= amount
-        self._report("pot", amount=amount, winners=[winner.name for winner in winners])
+        self._report("pot", amount=amount, winners=list(pot.winners), shares=shares)
 
     def _report_busts(self):
         players = self._match.players

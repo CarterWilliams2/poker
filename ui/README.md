@@ -35,7 +35,11 @@ http://127.0.0.1:8000/watch plays a match between one of each of the engine's bo
 
 The match plays at a pace you can follow, about a second for each move. A bubble by each player says what they last did this betting round, like **Raises to 40**, with the newest one in gold. When a betting round ends, the bets slide into the pot. The line above the table says which hand it's on, and `Match over after 34 hands` at the end.
 
-The panel beside the table logs the hand so far, by street: the blinds, every move, the cards each street deals, the cards shown at the showdown and who won. The number on the right of each line is the pot straight after it, counting the bets still in front of the players. The newest line is highlighted, and a new hand starts a new log.
+At a showdown, a bubble by each player still in names their hand, like **Two Pair**. Then the pots are paid one at a time, the main pot first and then any side pots, each with a line under the board saying who won what, like **Calling 3 wins 27 from the main pot**. The winners' bubbles and nameplates turn gold, the five cards that make their hand are ringed in gold while every other card dims, and the chips slide from the pot to them. A side pot can go to a different player from the main pot, when the best hand was all-in for less.
+
+When the biggest bet goes past everything anyone else put in, nobody called the rest, so it goes back to the player who bet it as soon as the betting is over, like **Calling 2 gets back 1 that nobody called**. That isn't a win, so nothing turns gold, and the chips go straight back to their stack rather than through the pot. It happens most often when everyone else folds to a bet, the big blind included.
+
+The panel beside the table logs the hand so far, by street: the blinds, every move, the cards each street deals, any bet going back, the cards and hands shown at the showdown, and who won each pot. The number on the right of each line is the pot straight after it, counting the bets still in front of the players. The newest line is highlighted, and a new hand starts a new log.
 
 The buttons at the top right control the pace:
 
@@ -63,7 +67,7 @@ The same `seed` always gives exactly the same match. When the match is over the 
 
 http://127.0.0.1:8000/play seats you at a table with three of the engine's bots: Tuned, the strongest, Calling, which calls every bet, and Random, which does anything. Everyone starts with 100 chips, and the blinds are 1 and 2. You sit at the bottom, as **You**. Reload the page for a new game.
 
-The bots' moves play back at the same pace as watching, and the same playback buttons work here. The bots' cards are face down, and only turn over if they're still in at the showdown. When it's your turn, the line above the table says so and buttons below it offer your moves:
+The bots' moves play back at the same pace as watching, and the same playback buttons work here. The bots' cards are face down, and only turn over if they're still in at the showdown. A bot that folds, or wins when everyone else folds, never shows its cards. When it's your turn, the line above the table says so and buttons below it offer your moves:
 
 - **Fold**, any time.
 - **Check**, when there's nothing to call.

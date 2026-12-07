@@ -11,7 +11,7 @@ import uvicorn
 from websockets.exceptions import ConnectionClosedOK
 from websockets.sync.client import connect
 from server.app import create_app
-from server.engine import AGENTS, Card, Match, evaluate, hand_name
+from server.engine import AGENTS, Card, Match, best_five, evaluate, hand_name
 from server.watch import WatchSettings, parse, play_match
 
 # Seconds to wait for the server before failing. Each message takes far less.
@@ -165,6 +165,15 @@ def test_stacks_carry_over_to_the_next_hand(matches):
                 assert before["chips"] == after["chips"] + after["bet"]
 
 
+def pots_paid(payouts):
+    """The pots the engine paid a hand, as the messages report them: any chips nobody called go
+    back on their own, and each pot is only what was won."""
+    returned = [[payout.winners[0].name, payout.uncalled] for payout in payouts if payout.uncalled]
+    return {"pots": [[payout.amount - payout.uncalled, [winner.name for winner in payout.winners]]
+                     for payout in payouts if not payout.is_uncalled_bet],
+            "returned": returned}
+
+
 @pytest.mark.parametrize("bots, chips, seed", [
     (["random", "random"], 20, 1),
     (["random", "calling", "random", "aggressive", "random"], 30, 2),
@@ -187,7 +196,7 @@ def test_the_messages_match_what_the_engine_did(bots, chips, seed):
             "actions": [(player.name, street.value, action.value, amount)
                         for player, street, action, amount in game.history],
             "board": [card.value + card.suit for card in game.community_cards],
-            "pots": [[amount, [winner.name for winner in winners]] for amount, winners in pots],
+            **pots_paid(game.payouts),
             "chips": {player.name: player.chips for player in match.players},
             "showdown": sorted(left) if len(left) > 1 else [],
         })
@@ -205,6 +214,8 @@ def test_the_messages_match_what_the_engine_did(bots, chips, seed):
             "board": hand[-1]["table"]["board"],
             "pots": [[message["amount"], message["winners"]]
                      for message in hand if message["type"] == "pot"],
+            "returned": [[message["name"], message["amount"]]
+                         for message in hand if message["type"] == "returned"],
             "chips": {seat["name"]: seat["chips"] for seat in hand[-1]["table"]["seats"]},
             "showdown": sorted(entry["name"] for entry in showdown[0]["hands"])
                         if showdown else [],
@@ -219,10 +230,10 @@ def test_the_messages_match_what_the_engine_did(bots, chips, seed):
 
 def test_messages_come_in_the_order_the_protocol_gives(matches):
     letters = {"match_start": "M", "hand_start": "H", "action": "a", "street": "s", "showdown": "S",
-               "pot": "p", "busted": "b", "match_over": "O"}
+               "returned": "r", "pot": "p", "busted": "b", "match_over": "O"}
     for messages in matches:
         order = "".join(letters[message["type"]] for message in messages)
-        assert re.fullmatch(r"M(H[as]*S?p+b*)+O", order), order
+        assert re.fullmatch(r"M(H[as]*r?s*S?p+b*)+O", order), order
 
 
 def test_streets_come_in_order_and_each_action_is_on_the_street_it_happened(matches):
@@ -337,6 +348,13 @@ def test_a_showdown_shows_everyone_left_and_names_their_hands(matches):
                     assert entry["cards"] == seat(table, entry["name"])["cards"]
                     seven_cards = cards(entry["cards"] + table["board"])
                     assert entry["hand"] == hand_name(evaluate(seven_cards))
+                    # The five that make the hand, from the player's own cards first, then the
+                    # board's, in the order they were dealt.
+                    assert entry["best"] == [card.value + card.suit
+                                             for card in best_five(seven_cards)]
+                    assert entry["hand"] == hand_name(evaluate(cards(entry["best"])))
+                    assert entry["best"] == [card for card in entry["cards"] + table["board"]
+                                             if card in entry["best"]]
             else:
                 won_by_folding += 1
                 assert len(left) == 1
@@ -354,14 +372,98 @@ def test_a_pot_goes_to_its_winners_and_any_odd_chips_to_the_first(matches):
         assert all(seat["bet"] == 0 for seat in after["seats"])
         assert after["pot"] == before["pot"] - message["amount"]
         share, left_over = divmod(message["amount"], len(message["winners"]))
+        assert message["shares"] == [share + left_over] + [share] * (len(message["winners"]) - 1)
         for was, now in zip(before["seats"], after["seats"]):
             won = 0
             if now["name"] in message["winners"]:
-                won = share + (left_over if now["name"] == message["winners"][0] else 0)
+                won = message["shares"][message["winners"].index(now["name"])]
             assert now["chips"] == was["chips"] + won
         splits += len(message["winners"]) > 1
         odd_chips += left_over > 0
     assert splits and odd_chips
+
+
+def chips_in_this_hand(hand, index):
+    """What each player has put in so far this hand, as of hand[index], from what they had when
+    it started."""
+    start, now = hand[0]["table"], hand[index]["table"]
+    return {name: seat(start, name)["chips"] + seat(start, name)["bet"]
+            - seat(now, name)["chips"] for name in [entry["name"] for entry in now["seats"]]
+            if seat(start, name)["place"] is None}
+
+
+def test_a_bet_nobody_called_goes_back_to_whoever_made_it_as_the_betting_ends(matches):
+    seen = set()
+    for messages in matches:
+        for hand in hands(messages):
+            returned = [index for index, message in enumerate(hand)
+                        if message["type"] == "returned"]
+            # Everything is in by the time the first chips come back out.
+            paying = next(index for index, message in enumerate(hand)
+                          if message["type"] in ("returned", "pot"))
+            put_in = sorted(chips_in_this_hand(hand, paying - 1).items(), key=lambda item: item[1])
+            (top, most), second = put_in[-1], put_in[-2][1]
+            if not returned:
+                # Somebody matched the biggest bet.
+                assert most == second
+                continue
+            (index,) = returned
+            message, before, after = hand[index], hand[index - 1]["table"], hand[index]["table"]
+            # It's however far the biggest bet went past everyone else's chips in, folded or not.
+            assert (message["name"], message["amount"]) == (top, most - second)
+            # It comes out of their bet, back to their stack, and out of the pot.
+            assert seat(after, top)["chips"] == seat(before, top)["chips"] + message["amount"]
+            assert seat(after, top)["bet"] == seat(before, top)["bet"] - message["amount"]
+            assert after["pot"] == before["pot"] - message["amount"]
+            assert [s for s in after["seats"] if s["name"] != top] == [
+                s for s in before["seats"] if s["name"] != top]
+            # Nobody acts after it, but the rest of the board can still be dealt.
+            assert all(later["type"] != "action" for later in hand[index:])
+            seen.add("before more streets" if hand[index + 1]["type"] == "street" else "at the end")
+            # Those chips weren't won: the pots are everything else that went in.
+            assert sum(pot["amount"] for pot in hand if pot["type"] == "pot") == sum(
+                chips for _, chips in put_in) - message["amount"]
+            seen.add("won by folding" if not any(m["type"] == "showdown" for m in hand)
+                     else "at a showdown")
+    assert seen == {"before more streets", "at the end", "won by folding", "at a showdown"}
+
+
+def test_every_pot_reported_was_won(matches):
+    for messages in matches:
+        for message in messages:
+            if message["type"] == "pot":
+                assert message["amount"] > 0
+                assert len(message["shares"]) == len(message["winners"]) > 0
+                assert all(share > 0 for share in message["shares"])
+                assert sum(message["shares"]) == message["amount"]
+
+
+@pytest.mark.parametrize("bots, chips", [(["random", "calling", "random"], 25),
+                                         (["random", "random", "calling", "aggressive"], 20)])
+def test_pots_and_returned_chips_are_the_engines_payouts(bots, chips):
+    """Plays matches on the engine directly, and compares what it paid at the end of every hand,
+    including pots that were all chips nobody called, and pots that were partly that."""
+    seen = set()
+
+    def after_hand(number, pots):
+        payouts = match.game.payouts
+        paid.append(pots_paid(payouts))
+        if payouts[-1].uncalled:
+            seen.add("a whole pot uncalled" if payouts[-1].is_uncalled_bet else "part uncalled")
+        seen.update(["side pots"] if len(paid[-1]["pots"]) > 1 else [])
+    for seed in range(6):
+        rng = random.Random(seed)
+        seats = [(f"{bot.capitalize()} {number}", AGENTS[bot](random.Random(rng.random())))
+                 for number, bot in enumerate(bots, start=1)]
+        match = Match(seats, chips, 1, 2, rng=random.Random(rng.random()))
+        paid = []
+        match.run(on_hand=after_hand)
+        reported = [{"pots": [[m["amount"], m["winners"]] for m in hand if m["type"] == "pot"],
+                     "returned": [[m["name"], m["amount"]] for m in hand
+                                  if m["type"] == "returned"]}
+                    for hand in hands(watch(bots=bots, chips=chips, seed=seed))]
+        assert reported == paid
+    assert seen == {"a whole pot uncalled", "part uncalled", "side pots"}
 
 
 def test_seats_stay_in_order_and_busted_players_keep_their_place(matches):
