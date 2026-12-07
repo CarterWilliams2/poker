@@ -292,3 +292,39 @@ test('under StrictMode only one game is played, and moves go to it', () => {
   expect(sockets[1].sent).toEqual(['{"type":"start"}', '{"type":"act","action":"call"}'])
   expect(sockets[0].sent).toEqual([])
 })
+
+test('a bot that wins with everyone else folded never turns its cards over, even when paid', () => {
+  playing()
+  for (const message of GAME) sockets[0].receive(message)
+  const step = () => fireEvent.click(screen.getByRole('button', { name: 'Step' }))
+  // Hand 6: you fold, and Random 2 gets back what you didn't call, then wins the blinds.
+  const returned = GAME.findIndex(
+    (message) => message.type === 'returned' && message.name === 'Random 2' && message.amount === 1,
+  )
+  expect(GAME[returned + 1].type).toBe('pot')
+  for (let at = 0; at < returned; at++) step()
+  const caption = () => document.querySelector('.payout')!.textContent
+  expect(caption()).toBe('Random 2 gets back 1 that nobody called')
+  expect(faceDown('Random 2')).toBe(2)
+  step()
+  expect(caption()).toBe('Random 2 wins 2')
+  expect(faceDown('Random 2')).toBe(2)
+  expect(document.querySelectorAll('.card.best, .card.dim')).toHaveLength(0)
+})
+
+test('when you win at a showdown, your cards that played are picked out', () => {
+  playing()
+  for (const message of GAME) sockets[0].receive(message)
+  const won = GAME.findIndex(
+    (message) =>
+      message.type === 'pot' &&
+      message.winners.includes('You') &&
+      message.table.street === 'showdown',
+  )
+  for (let at = 0; at < won; at++) fireEvent.click(screen.getByRole('button', { name: 'Step' }))
+  const you = screen.getByRole('region', { name: 'You' })
+  expect(you.className).toBe('seat winning')
+  expect(within(you).getByTitle('Hand').className).toBe('bubble latest')
+  expect(document.querySelector('.payout')!.textContent).toMatch(/^You win \d+/)
+  expect(you.querySelectorAll('.card.best').length).toBeGreaterThan(0)
+})

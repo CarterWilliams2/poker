@@ -1,4 +1,4 @@
-import { describeAction } from './events.ts'
+import { describeAction, describePot, saidOfYou } from './events.ts'
 import { YOU, type TableMessage } from './protocol.ts'
 
 // One thing that happened, like "Tuned 1 raises to 40", and the pot straight afterwards, counting
@@ -66,29 +66,20 @@ export function handLog(messages: TableMessage[], index: number): HandLog | null
           line(name, 'shows', { cards, hand })
         }
         break
-      case 'pot':
-        line(
-          listOf(message.winners),
-          `${message.winners.length > 1 ? 'split' : 'wins'} ${message.amount}`,
-        )
+      case 'returned':
+        line(message.name, `gets back ${message.amount} that nobody called`)
         break
+      case 'pot': {
+        const { name, text } = describePot(messages, at)
+        line(name, text)
+        break
+      }
       case 'busted':
         line(message.name, `is out, in ${ordinal(message.place)} place`)
         break
     }
   }
   return { hand: messages[index].table.hand, streets }
-}
-
-// What a line says of you rather than another player: "You call 4", not "You calls 4".
-function saidOfYou(text: string) {
-  const [verb, ...rest] = text.split(' ')
-  return [verb === 'is' ? 'are' : verb.replace(/s$/, ''), ...rest].join(' ')
-}
-
-// "Tuned 1", "Tuned 1 and Random 2", or "Tuned 1, Random 2 and Tight 3".
-function listOf(names: string[]) {
-  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]
 }
 
 const SUFFIXES: Record<number, string> = { 1: 'st', 2: 'nd', 3: 'rd' }

@@ -1,5 +1,5 @@
 import { watchMatch } from './api.ts'
-import { bubblesAt, sweptBets } from './events.ts'
+import { bubblesAt, payoutAt, sweptBets } from './events.ts'
 import HandLog from './HandLog.tsx'
 import { handLog } from './log.ts'
 import { PlaybackControls } from './Playback.tsx'
@@ -33,7 +33,8 @@ export default function Watch() {
           <Table
             table={message.table}
             bubbles={bubblesAt(messages, shown)}
-            swept={sweptBets(messages[shown - 1]?.table, message.table)}
+            swept={sweptBets(messages, shown)}
+            payout={payoutAt(messages, shown)}
             speed={playback.speed}
           />
           <HandLog log={handLog(messages, shown)} />

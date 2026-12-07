@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { playGame } from './api.ts'
-import { bubblesAt, sweptBets } from './events.ts'
+import { bubblesAt, payoutAt, sweptBets } from './events.ts'
 import HandLog from './HandLog.tsx'
 import { handLog, ordinal } from './log.ts'
 import { PlaybackControls } from './Playback.tsx'
@@ -49,7 +49,8 @@ export default function Play() {
             <Table
               table={message.table}
               bubbles={bubblesAt(messages, shown)}
-              swept={sweptBets(messages[shown - 1]?.table, message.table)}
+              swept={sweptBets(messages, shown)}
+              payout={payoutAt(messages, shown)}
               speed={playback.speed}
             />
             <div className="your-move" role="group" aria-label="Your move">

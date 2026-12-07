@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { bubblesAt, pauseAfter, sweptBets } from './events.ts'
+import { bubblesAt, pauseAfter, payoutAt, sweptBets } from './events.ts'
 import { FakeSocket, sockets, useFakeSockets } from './fakeSocket.ts'
 import type { TableMessage } from './protocol.ts'
 import Table from './Table.tsx'
@@ -14,6 +14,7 @@ const SAMPLES = import.meta.glob<TableMessage[]>('../../fixtures/*.json', {
 })
 const HEADS_UP = SAMPLES['../../fixtures/heads-up.json']
 const SPLIT_POT = SAMPLES['../../fixtures/split-pot.json']
+const FULL_TABLE = SAMPLES['../../fixtures/full-table.json']
 const FIRST_HAND = HEADS_UP[1]
 const MATCH_OVER = HEADS_UP[HEADS_UP.length - 1]
 
@@ -116,7 +117,8 @@ test('redraws the table with every message in every match', { timeout: 60_000 },
         <Table
           table={message.table}
           bubbles={bubblesAt(messages, index)}
-          swept={sweptBets(messages[index - 1]?.table, message.table)}
+          swept={sweptBets(messages, index)}
+          payout={payoutAt(messages, index)}
         />,
       )
       const [drawn, wanted] = screen.getAllByRole('region', { name: 'Table' })
@@ -387,10 +389,12 @@ test('logs the hand beside the table, keeping up with the playback', () => {
   wait(pauseAfter(HEADS_UP[1]))
   expect(lines().at(-1)).toBe('Random 1 folds3')
   wait(pauseAfter(HEADS_UP[2]))
-  expect(lines().at(-1)).toBe('Calling 2 wins 30')
+  expect(lines().at(-1)).toBe('Calling 2 gets back 1 that nobody called2')
+  wait(pauseAfter(HEADS_UP[3]))
+  expect(lines().at(-1)).toBe('Calling 2 wins 20')
 
   // A new hand starts a new log.
-  wait(pauseAfter(HEADS_UP[3]))
+  wait(pauseAfter(HEADS_UP[4]))
   expect(within(log()).getByRole('heading', { name: 'Hand 2' })).toBeTruthy()
   expect(lines()).toHaveLength(2)
 })
@@ -405,4 +409,111 @@ test('the log stays on the last hand once the match is over', () => {
   expect(within(log).getAllByRole('listitem').at(-1)!.textContent).toBe(
     'Random 1 is out, in 2nd place0',
   )
+})
+
+// Shows messages[index] of a match that has all arrived, by stepping to it.
+function stepTo(index: number) {
+  for (let step = 0; step < index; step++) fireEvent.click(button('Step'))
+}
+
+const seatOf = (name: string) => screen.getByRole('region', { name })
+const handOf = (name: string) => within(seatOf(name)).getByTitle('Hand')
+const caption = () => document.querySelector('.payout')?.textContent ?? null
+// The cards in a seat or on the board, each with whether it's picked out or dimmed.
+const looksOf = (name: string) =>
+  within(name === 'Board' ? screen.getByRole('group', { name }) : seatOf(name))
+    .getAllByRole('img', { name: / of / })
+    .map((card) => {
+      const look = ['best', 'dim'].find((name) => card.classList.contains(name))
+      return look ? `${card.getAttribute('aria-label')} ${look}` : card.getAttribute('aria-label')
+    })
+// Anything that marks a winner, a pot being paid or the cards that won it.
+const winnerMarks = () =>
+  document.querySelectorAll('.bubble.latest, .winning, .payout, .best, .dim')
+
+test('the showdown names each hand, then the pot picks out its winner and their cards', () => {
+  watching()
+  receiveAll(HEADS_UP)
+  stepTo(13)
+  expect(HEADS_UP[13].type).toBe('showdown')
+  expect(handOf('Calling 2').textContent).toBe('Two Pair')
+  expect(handOf('Random 1').textContent).toBe('Pair')
+  // Nobody has won yet.
+  expect(winnerMarks()).toHaveLength(0)
+
+  fireEvent.click(button('Step'))
+  expect(caption()).toBe('Calling 2 wins 18')
+  expect(seatOf('Calling 2').className).toBe('seat winning')
+  expect(seatOf('Random 1').className).toBe('seat')
+  expect(handOf('Calling 2').className).toBe('bubble latest')
+  expect(handOf('Random 1').className).toBe('bubble')
+  // Two pair, fives and twos, with the ace in Calling 2's hand to go with them.
+  expect(looksOf('Calling 2')).toEqual(['5 of hearts best', 'Ace of clubs best'])
+  expect(looksOf('Random 1')).toEqual(['10 of clubs dim', '6 of spades dim'])
+  expect(looksOf('Board')).toEqual([
+    '3 of spades dim',
+    'King of spades dim',
+    '2 of hearts best',
+    '2 of spades best',
+    '5 of diamonds best',
+  ])
+  expect(seatOf('Calling 2').querySelector('.bet.paid')!.textContent).toBe('18')
+
+  // Once it's paid, the cards and the hands stay, and nothing is picked out.
+  fireEvent.click(button('Step'))
+  expect(HEADS_UP[15].type).toBe('busted')
+  expect(winnerMarks()).toHaveLength(0)
+  expect(handOf('Calling 2').textContent).toBe('Two Pair')
+})
+
+test('a player who wins the main pot and then a side pot sees chips come to them for each', () => {
+  watching()
+  receiveAll(SPLIT_POT)
+  stepTo(25)
+  expect(caption()).toBe('Calling 3 wins 27 from the main pot')
+  const paid = () => seatOf('Calling 3').querySelector('.bet.paid')!
+  const first = paid()
+  expect(first.textContent).toBe('27')
+  fireEvent.click(button('Step'))
+  expect(caption()).toBe('Calling 3 wins 2 from side pot 1')
+  // A new element, so its animation starts again, which jsdom can't run to show.
+  expect(paid()).not.toBe(first)
+  expect(paid().textContent).toBe('2')
+})
+
+test('pays out each pot in turn, giving each the time to see who won it', () => {
+  watching()
+  receiveAll(FULL_TABLE)
+  stepTo(34)
+  // Random 1 was all-in for the least, so could only win the main pot, and did.
+  expect(caption()).toBe('Random 1 wins 3 from the main pot')
+  expect(document.querySelectorAll('.winning')).toHaveLength(1)
+  expect(seatOf('Random 1').className).toBe('seat winning')
+  fireEvent.click(button('Play'))
+  wait(pauseAfter(FULL_TABLE[34]) - 1)
+  expect(caption()).toBe('Random 1 wins 3 from the main pot')
+  wait(1)
+  expect(caption()).toBe('Random 3 wins 58 from side pot 1')
+  expect(document.querySelectorAll('.winning')).toHaveLength(1)
+  expect(seatOf('Random 3').className).toBe('seat winning')
+  expect(seatOf('Random 3').querySelector('.bet.paid')!.textContent).toBe('58')
+})
+
+test('a bet nobody called goes back without being shown as a win', () => {
+  watching()
+  receiveAll(HEADS_UP)
+  stepTo(3)
+  expect(HEADS_UP[3].type).toBe('returned')
+  expect(caption()).toBe('Calling 2 gets back 1 that nobody called')
+  expect(document.querySelectorAll('.winning, .bet.paid, .bubble.latest')).toHaveLength(0)
+  expect(seatOf('Calling 2').querySelector('.bet.returning')!.textContent).toBe('1')
+  // The rest of the big blind is still a bet, until the pot is paid.
+  expect(within(seatOf('Calling 2')).getByTitle('Bet').textContent).toBe('1')
+  expect(potOnTable()).toBe('Pot 0')
+
+  fireEvent.click(button('Step'))
+  expect(caption()).toBe('Calling 2 wins 2')
+  expect(seatOf('Calling 2').className).toBe('seat winning')
+  expect(seatOf('Calling 2').querySelector('.bet.paid')!.textContent).toBe('2')
+  expect(document.querySelectorAll('.best, .dim, .bet.returning')).toHaveLength(0)
 })

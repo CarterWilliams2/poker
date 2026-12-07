@@ -13,8 +13,8 @@ import dataclasses
 import random
 import pytest
 from server import engine
-from server.engine import (AGENTS, Action, Card, Deck, MAX_PLAYERS, MIN_PLAYERS, Match, TableView,
-                           evaluate, hand_name)
+from server.engine import (AGENTS, Action, Card, Deck, MAX_PLAYERS, MIN_PLAYERS, Match, PotAwarded,
+                           Showdown, TableView, best_five, evaluate, hand_name)
 
 RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"]
 SUITS = ["H", "D", "C", "S"]
@@ -51,16 +51,31 @@ def seated(*bots, seed=1, looking_first=lambda agent: agent):
             for number, bot in enumerate(bots, start=1)]
 
 
-def watched_match(*bots, chips=100, small_blind=1, big_blind=2, seed=1, look=lambda match: None):
-    """A match that calls look just before each bot decides, the way server/watch.py does."""
+def watched_match(*bots, chips=100, small_blind=1, big_blind=2, seed=1, look=lambda match: None,
+                  on_event=None):
+    """A match that calls look just before each bot decides, the way server/watch.py does, and
+    passes on_event every event."""
     def looking_first(agent):
         def decide(view):
             look(match)
             return agent(view)
         return decide
     match = Match(seated(*bots, seed=seed, looking_first=looking_first), chips, small_blind,
-                  big_blind, rng=random.Random(seed))
+                  big_blind, rng=random.Random(seed), on_event=on_event)
     return match
+
+
+def hands_heard(*bots, chips, seeds):
+    """Plays a match for each seed, and gives each hand as the match after it, what play_hand
+    returned, and the Showdown and PotAwarded events heard while it was played, in order."""
+    for seed in seeds:
+        heard = []
+        match = watched_match(*bots, chips=chips, seed=seed, on_event=lambda event: heard.append(
+            event) if isinstance(event, (Showdown, PotAwarded)) else None)
+        while not match.is_over():
+            pots = match.play_hand()
+            yield match, pots, list(heard)
+            heard.clear()
 
 
 def test_every_engine_name_the_ui_imports_is_pinned():
@@ -118,6 +133,33 @@ def test_evaluate_scores_hands_that_play_the_same_five_cards_the_same():
 def test_hand_name_gives_the_names_the_ui_shows(seven_cards, name):
     # The deal page shows each hand's name just as the engine gives it.
     assert hand_name(evaluate(cards(seven_cards))) == name
+
+
+@pins("best_five")
+def test_best_five_picks_five_of_the_cards_that_make_the_same_hand():
+    # server/watch.py sends them at a showdown, for the web app to pick out on the table, so they
+    # have to be five of the seven cards, the player's own first, with the same score as all seven.
+    rng = random.Random(1)
+    deck = [(value, suit) for value in RANKS for suit in SUITS]
+    names = set()
+    for _ in range(400):
+        seven = [Card(value, suit) for value, suit in rng.sample(deck, 7)]
+        best = best_five(seven)
+        assert len(best) == 5
+        assert all(any(card is given for given in seven) for card in best)
+        assert best == sorted(best, key=lambda card: next(
+            index for index, given in enumerate(seven) if given is card))
+        assert evaluate(best) == evaluate(seven)
+        names.add(hand_name(evaluate(best)))
+    assert len(names) >= 7
+
+
+@pins("best_five")
+def test_best_five_shows_your_own_card_when_it_plays_as_well_as_the_boards():
+    # Four aces on the board, and a nine in your hand and on the board for the kicker: the one in
+    # your hand is picked, so the table picks out your card rather than the board's.
+    best = best_five(cards("9H 2C AS AD AC AH 9S"))
+    assert [card.value + card.suit for card in best] == ["9H", "AS", "AD", "AC", "AH"]
 
 
 @pins("MIN_PLAYERS")
@@ -239,22 +281,87 @@ def test_match_keeps_what_each_player_put_in_after_the_hand():
 
 
 @pins("Match")
-def test_match_gives_the_odd_chips_of_a_split_pot_to_the_first_winner():
-    # server/watch.py copies this rule, because the engine only reports each pot's total.
-    splits_with_an_odd_chip = 0
-    for seed in range(300):
-        match = watched_match("random", "random", "calling", chips=10, seed=seed)
-        stacks = {player: player.chips for player in match.players}
-        def after_hand(number, pots):
-            nonlocal splits_with_an_odd_chip
-            if len(pots) == 1 and len(pots[0][1]) == 2 and pots[0][0] % 2 == 1:
-                amount, (first, second) = pots[0]
-                splits_with_an_odd_chip += 1
-                assert first.chips - stacks[first] + first.committed_this_hand == amount // 2 + 1
-                assert second.chips - stacks[second] + second.committed_this_hand == amount // 2
-            stacks.update({player: player.chips for player in match.players})
-        match.run(on_hand=after_hand)
-    assert splits_with_an_odd_chip > 0
+@pins("Showdown")
+@pins("PotAwarded")
+def test_match_tells_on_event_how_each_hand_ended_before_play_hand_returns():
+    # server/watch.py keeps the Showdown and PotAwarded events it hears while a hand is played, and
+    # reports them once play_hand has returned: the showdown first, then the pots in order.
+    showdowns = 0
+    for match, pots, heard in hands_heard("random", "random", "calling", chips=20, seeds=range(5)):
+        kinds = [type(event) for event in heard]
+        assert kinds == [Showdown] * kinds.count(Showdown) + [PotAwarded] * len(pots)
+        assert kinds.count(Showdown) <= 1
+        showdowns += kinds.count(Showdown)
+    assert showdowns > 0
+
+
+@pins("Showdown")
+def test_showdown_comes_only_with_two_left_and_shows_each_of_them_from_the_button():
+    # server/watch.py reports a showdown, turning over these cards and only these, exactly when the
+    # engine sends one. Anyone who folded, or won when everyone else folded, keeps theirs hidden.
+    seen = set()
+    for match, _, heard in hands_heard("random", "aggressive", "calling", "random", chips=30,
+                                       seeds=range(8)):
+        left = [player for player in match.game.seated if not player.folded]
+        shown = [event for event in heard if isinstance(event, Showdown)]
+        if len(left) < 2:
+            assert shown == []
+            seen.add("won by folding")
+            continue
+        (showdown,) = shown
+        assert [hand.name for hand in showdown.hands] == [player.name for player in left]
+        assert [tuple(hand.cards) for hand in showdown.hands] == [tuple(p.hand) for p in left]
+        assert len(match.game.community_cards) == 5
+        seen.add(f"{len(left)} shown")
+    assert {"won by folding", "2 shown", "3 shown"} <= seen
+
+
+@pins("PotAwarded")
+def test_potawarded_pays_the_same_pots_as_play_hand_in_the_shares_it_says():
+    # server/watch.py pays each winner their share, so the shares have to add up to the pot and be
+    # what the engine really paid. The first winner's share has any odd chips.
+    seen = set()
+    for match, pots, heard in hands_heard("random", "random", "calling", chips=10,
+                                          seeds=range(60)):
+        awarded = [event for event in heard if isinstance(event, PotAwarded)]
+        assert [(event.amount, event.winners) for event in awarded] == [
+            (amount, tuple(winner.name for winner in winners)) for amount, winners in pots]
+        won = {player.name: 0 for player in match.players}
+        for event in awarded:
+            assert len(event.shares) == len(event.winners)
+            assert sum(event.shares) == event.amount
+            assert event.shares[0] == max(event.shares) <= min(event.shares) + 1
+            assert set(event.winners) <= set(event.eligible)
+            for winner, share in zip(event.winners, event.shares):
+                won[winner] += share
+            seen.add("split" if len(event.winners) > 1 else "one winner")
+            seen.add("odd chips" if len(set(event.shares)) > 1 else "even")
+        assert sum(won.values()) == sum(p.committed_this_hand for p in match.game.seated)
+    assert seen == {"split", "one winner", "odd chips", "even"}
+
+
+@pins("PotAwarded")
+def test_potawarded_says_which_chips_nobody_called():
+    # server/watch.py hands the uncalled chips back to the player who bet them, out of their bet,
+    # and reports only the rest of the pot as won. They're the last pot's, it has one winner, and
+    # they're however far that player's chips in went past everyone else's, folded players'
+    # included. is_uncalled_bet says the whole pot is uncalled, so nothing in it was won.
+    seen = set()
+    for match, _, heard in hands_heard("random", "aggressive", "calling", chips=30,
+                                       seeds=range(12)):
+        awarded = [event for event in heard if isinstance(event, PotAwarded)]
+        assert all(event.uncalled == 0 for event in awarded[:-1])
+        last = awarded[-1]
+        assert last.is_uncalled_bet == (last.uncalled == last.amount)
+        put_in = sorted((player.committed_this_hand, player.name) for player in match.game.seated)
+        (top, top_name), (second, _) = put_in[-1], put_in[-2]
+        assert last.uncalled == max(0, top - second)
+        if last.uncalled == 0:
+            continue
+        assert last.winners == (top_name,)
+        assert last.shares == (last.amount,)
+        seen.add("the whole pot" if last.is_uncalled_bet else "part of the pot")
+    assert seen == {"the whole pot", "part of the pot"}
 
 
 @pins("Match")

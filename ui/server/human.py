@@ -30,7 +30,7 @@ class Move(BaseModel):
     type: Literal["act"]
     action: Literal["fold", "check", "call", "raise"]
     # For a raise, the total to bet this round, like the amount in an action message. Only a raise
-    # has one.
+    # has one. An amount of null counts as none, the same as leaving it out.
     amount: int | None = None
 
     @model_validator(mode="after")
@@ -102,7 +102,8 @@ class HumanAgent:
     @staticmethod
     def _problem_with_raise(legal, amount: int):
         # The engine says which totals it takes: every one from min_raise_to to max_raise_to, and
-        # none at all when nobody could call a raise or a short all-in hasn't reopened the betting.
+        # none at all when calling already puts you all-in, nobody could call a raise, or a short
+        # all-in hasn't reopened the betting.
         if not legal.can_raise:
             return "you can't raise now"
         if legal.min_raise_to <= amount <= legal.max_raise_to:

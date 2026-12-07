@@ -78,8 +78,9 @@ Each of these also has a `table`.
 | `hand_start` | | The cards are dealt and the blinds are in. |
 | `action` | `name`, `action`, `amount` | A player decided. `action` is `fold`, `check`, `call` or `raise`. `amount` is their total bet this round after a call or raise, and 0 for a check or fold. |
 | `street` | `street`, `cards` | A betting round ended and a new `street` was dealt, `flop`, `turn` or `river`. `cards` are the new ones. Bets in `table` are cleared into the pot. |
-| `showdown` | `hands` | Two or more players are left after the river. `hands` lists each one as `{"name": "Tuned 1", "cards": ["10H", "QD"], "hand": "Two Pair"}`. |
-| `pot` | `amount`, `winners` | A pot was paid out to the players named in `winners`. `table` shows it moved from `pot` to their `chips`. |
+| `returned` | `name`, `amount` | The betting is over, and the biggest bet went past everything anyone else put in this hand, so nobody called the rest. Those chips go back to the player named: `table` shows them move from their `bet` and the `pot` to their `chips`. They weren't won, so they're never part of a `pot`. |
+| `showdown` | `hands` | Two or more players are left after the river. `hands` lists each one, from the button, as `{"name": "Tuned 1", "cards": ["10H", "QD"], "hand": "Two Pair", "best": ["10H", "QD", "QS", "10C", "9D"]}`. `hand` names their hand, and `best` is the five cards that make it, from their own `cards` and the `board`, their own first. When one of their cards plays as well as one on the board, `best` has theirs. |
+| `pot` | `amount`, `winners`, `shares` | A pot was won by the players named in `winners`, and each got the chips at the same place in `shares`, which add up to `amount`. `table` shows them move from `pot` to their `chips`. |
 | `busted` | `name`, `place` | A player ran out of chips and finished in `place`. |
 | `match_over` | `hands_played`, `standings` | One player has all the chips, or `max_hands` ran out. `standings` lists everyone from first to last as `{"name": "Tuned 1", "chips": 200, "place": 1}`. |
 
@@ -87,14 +88,12 @@ Each hand goes in this order:
 
 1. `hand_start`.
 2. `action`s and `street`s as they happen. Once all but one of the players are all-in, nobody is asked anything, so the remaining `street`s follow with no `action`s between them. If the blinds put everyone all-in, the hand has no `action`s at all.
-3. `showdown`, unless everyone else folded. Then there's no showdown and the board stays as it was.
-4. One or more `pot`s, in the order the engine pays them: the main pot, then any side pots.
-5. A `busted` for each player who ran out, worst place first.
+3. A `returned`, if part of the biggest bet wasn't called, as soon as the betting is over: right after the last `action`, before any `street`s dealt with nobody left to bet. It often comes when everyone else folds: even when everyone folds to the big blind, it gets back the chips the small blind didn't call.
+4. `showdown`, unless everyone else folded. Then there's no showdown and the board stays as it was.
+5. One or more `pot`s, in the order the engine pays them. The first is the main pot, which anyone still in could win. Any after it are side pots, which only the players who put in more than an all-in player can win, so a side pot can go to a different player. Each one is chips somebody won: chips that went back in a `returned` aren't in any of them.
+6. A `busted` for each player who ran out, worst place first.
 
-Some things about `pot` the web app can't tell from these messages:
-
-- **A bet nobody could call comes back as a `pot` with one winner.** The engine doesn't say which pots are like that.
-- **A pot that doesn't split evenly gives its odd chips to the first player in `winners`.**
+The engine decides all of this: who shows down, the hands, the pots, who wins each one, the shares, and how much nobody called. A pot that doesn't split evenly gives its odd chips to the first player in `winners`.
 
 ## Playing against bots: `/ws/play`
 
@@ -119,7 +118,7 @@ Only `type` is required, and anything else gets an `error`, the same as for watc
 
 ### What you can see
 
-The `table` in every message is the table as you see it. Your `cards` are face up, and everyone else's are `null` from `hand_start` on: face down. They turn over in the `showdown`'s `table`, which also lists them in `hands`, and stay face up until the next `hand_start`. A player who folds has no cards, and nobody shows their cards when everyone else folds, so no other player's cards are ever sent before a showdown.
+The `table` in every message is the table as you see it. Your `cards` are face up, and everyone else's are `null` from `hand_start` on: face down. They turn over in the `showdown`'s `table`, which also lists them in `hands`, and stay face up until the next `hand_start`. A player who folds has no cards, and nobody shows their cards when everyone else folds, so no other player's cards are ever sent before a showdown. Each player's `best` five come from their own `cards` and the `board`, so they never show anything the showdown doesn't, and `returned` and `pot` only name players.
 
 ### `your_turn`
 
@@ -135,7 +134,7 @@ It's your move. Its `table` is the same as the message before it.
 |---|---|
 | `can_check` | Whether you can check, which you can when there's no bet to call. |
 | `to_call` | What it costs to call, and 0 when there's nothing to call. It's never more than your `chips`, and calling it all puts you all-in. |
-| `min_raise_to`, `max_raise_to` | The smallest and largest totals you can bet or raise to this betting round, counting your `bet` already in. Every total between them is open too. `max_raise_to` is always all-in. When you're too short for a full raise, both are your all-in total. Both are `null` when you can't raise: nobody else could call it, or the bet has gone up by less than a full raise since you last acted, so the betting hasn't reopened for you. |
+| `min_raise_to`, `max_raise_to` | The smallest and largest totals you can bet or raise to this betting round, counting your `bet` already in. Every total between them is open too. `max_raise_to` is always all-in. When you're too short for a full raise, both are your all-in total. Both are `null` when you can't raise: calling already puts you all-in, nobody else could call a raise, or the bet has gone up by less than a full raise since you last acted, so the betting hasn't reopened for you. |
 
 The engine works these out, so its rules are the ones that count: a raise must go up by at least the big blind and at least the biggest raise so far this round, unless it's all-in.
 
@@ -147,7 +146,7 @@ Your move, sent after a `your_turn`:
 {"type": "act", "action": "raise", "amount": 40}
 ```
 
-`action` is `fold`, `check`, `call` or `raise`. A raise has an `amount`, the total you're raising to, from `min_raise_to` to `max_raise_to`. When nobody has bet this betting round, that's a bet. The other moves have no `amount`, since it follows from the table. The `action` message that comes back reports your move with your total bet, the same as any player's.
+`action` is `fold`, `check`, `call` or `raise`. A raise has an `amount`, the total you're raising to, from `min_raise_to` to `max_raise_to`. When nobody has bet this betting round, that's a bet. The other moves have no `amount`, since it follows from the table. `"amount": null` counts as no amount, the same as leaving it out. The `action` message that comes back reports your move with your total bet, the same as any player's.
 
 A move that isn't open to you gets an `error`, and the server goes on waiting for one that is. That covers a check when there's a bet to call, a call when there's nothing to call, a raise when you can't raise or to a total outside the range, a raise without an `amount` or another move with one, any move before your turn or after the one you've already made, and anything that isn't an `act`, binary frames included:
 
