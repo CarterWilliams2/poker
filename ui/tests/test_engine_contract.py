@@ -65,13 +65,14 @@ def watched_match(*bots, chips=100, small_blind=1, big_blind=2, seed=1, look=lam
     return match
 
 
-def hands_heard(*bots, chips, seeds):
+def hands_heard(*bots, chips, seeds, small_blind=1, big_blind=2):
     """Plays a match for each seed, and gives each hand as the match after it, what play_hand
     returned, and the Showdown and PotAwarded events heard while it was played, in order."""
     for seed in seeds:
         heard = []
-        match = watched_match(*bots, chips=chips, seed=seed, on_event=lambda event: heard.append(
-            event) if isinstance(event, (Showdown, PotAwarded)) else None)
+        match = watched_match(*bots, chips=chips, small_blind=small_blind, big_blind=big_blind,
+                              seed=seed, on_event=lambda event: heard.append(event)
+                              if isinstance(event, (Showdown, PotAwarded)) else None)
         while not match.is_over():
             pots = match.play_hand()
             yield match, pots, list(heard)
@@ -364,6 +365,73 @@ def test_potawarded_says_which_chips_nobody_called():
     assert seen == {"the whole pot", "part of the pot"}
 
 
+def scripted(*moves):
+    """A player who makes these moves in turn: "fold", "check", "call", or "all-in", a raise to
+    everything they have."""
+    moves = list(moves)
+
+    def decide(view):
+        move = moves.pop(0)
+        if move == "all-in":
+            return Action.RAISE, view.legal.max_raise_to
+        return Action(move), 0
+    return decide
+
+
+@pins("Match")
+@pins("PotAwarded")
+def test_potawarded_gives_a_folded_small_blind_back_what_a_short_big_blind_cant_win_last():
+    # Blinds of 5 and 10. The first hand leaves A with 3 chips: A calls 10 on the button, B folds
+    # in the small blind, and C, the big blind, raises all-in and A folds. In the second, A is the
+    # big blind, all-in for 3, and B on the button and C in the small blind fold. A can only win 3
+    # from each of them, so C gets the other 2 back. server/watch.py gives back the last pot's
+    # uncalled chips to its first winner before paying any pot, and reports the rest of each pot
+    # as won. So those 2 have to be the last pot, all uncalled, with C its only winner.
+    heard = []
+    seats = [("A", scripted("call", "fold")), ("B", scripted("fold", "fold")),
+             ("C", scripted("all-in", "fold"))]
+    match = Match(seats, 13, 5, 10, rng=random.Random(1), on_event=lambda event: heard.append(
+        event) if isinstance(event, PotAwarded) else None)
+    match.play_hand()
+    assert [player.chips for player in match.players] == [3, 8, 28]
+    heard.clear()
+    match.play_hand()
+    assert [(player.name, player.committed_this_hand, player.folded)
+            for player in match.game.seated] == [("B", 0, True), ("C", 5, True), ("A", 3, False)]
+    assert all(event.winners for event in heard)
+    assert [event.uncalled for event in heard] == [0, 2]
+    won, refund = heard
+    assert (won.amount, won.winners, won.shares) == (6, ("A",), (6,))
+    assert refund.winners == refund.eligible == ("C",)
+    assert refund.uncalled == refund.amount == 2
+    assert refund.shares == (2,)
+    assert refund.is_uncalled_bet
+    assert [player.chips for player in match.players] == [6, 8, 25]
+
+
+@pins("PotAwarded")
+def test_potawarded_only_gives_a_folded_player_chips_back_in_the_last_pot_all_their_own():
+    # The same as above, wherever it comes up between bots, heads-up too: server/watch.py credits
+    # the last pot's uncalled chips to winners[0], so no pot can have nobody winning it, only the
+    # last can have chips nobody called, and chips going back to a folded player have to be all of
+    # a pot only they could win.
+    seen = set()
+    for match, _, heard in hands_heard("random", "random", "random", chips=40, seeds=range(40),
+                                       small_blind=5, big_blind=10):
+        awarded = [event for event in heard if isinstance(event, PotAwarded)]
+        assert all(event.winners for event in awarded)
+        assert all(event.uncalled == 0 for event in awarded[:-1])
+        folded = {player.name for player in match.game.seated if player.folded}
+        for event in awarded:
+            if set(event.winners) & folded:
+                assert event is awarded[-1]
+                assert event.winners == event.eligible and len(event.winners) == 1
+                assert event.uncalled == event.amount > 0
+                assert event.shares == (event.amount,)
+                seen.add(len(match.game.seated))
+    assert seen == {2, 3}
+
+
 @pins("Match")
 def test_match_deals_the_rest_of_the_board_without_asking_when_all_are_all_in():
     # server/watch.py reports those streets once the hand is over, since no bot gets to look.
@@ -480,17 +548,24 @@ def test_tableview_for_player_shows_only_their_own_cards_and_the_board():
         assert [seat.name for seat in view.seats] == [player.name for player in seated]
 
 
+@pins("Match")
 @pins("TableView")
 def test_tableview_legal_says_which_of_fold_check_and_call_the_game_takes():
     # server/human.py lets the person fold any time, check only when can_check, and call only when
     # can_call, so the match never gets a move it refuses. Calling costs to_call, at most their
-    # stack.
+    # stack. The game takes exactly those, so a call always puts chips in, never standing for a
+    # check.
     seen = set()
+    match = None
 
     def decide(view):
         legal = view.legal
         assert legal.can_check == (legal.to_call == 0) != legal.can_call
         assert 0 <= legal.to_call <= view.chips
+        game, you = match.game, match.players[0]
+        assert [game.is_legal(you, action, 0) for action in (Action.FOLD, Action.CHECK,
+                                                             Action.CALL)] == [
+            True, legal.can_check, legal.can_call]
         seen.add((legal.can_check, legal.to_call == view.chips))
         allowed = [Action.FOLD] + ([Action.CHECK] if legal.can_check else [Action.CALL])
         return rng.choice(allowed), 0
@@ -509,6 +584,18 @@ def test_a_check_that_tableview_legal_rules_out_stops_the_match():
     with pytest.raises(Exception, match="You tried to check"):
         while True:
             match.play_hand()
+
+
+@pins("Match")
+def test_a_call_with_nothing_to_call_stops_the_match():
+    # The same goes for calling when there's no bet: server/human.py turns it down, and a bot
+    # can't make one either. Here you call the big blind from the small blind, the calling bot
+    # checks, and on the flop, with nothing to call, you call again.
+    match = human_match(lambda view: (Action.CALL, 0), "calling")
+    with pytest.raises(Exception, match="You tried to call"):
+        while not match.is_over():
+            match.play_hand()
+    assert match.game.street.value == "flop"
 
 
 @pins("TableView")
