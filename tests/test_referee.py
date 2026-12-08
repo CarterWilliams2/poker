@@ -4,10 +4,11 @@ import pytest
 from agents import AGENTS
 from conftest import cards
 from fuzz_agent import FuzzAgent
-from game import (Action, ActionTaken, BlindsPosted, HandStarted, PotAwarded, Showdown, ShownHand,
-                  Street, StreetDealt)
+from game import (Action, ActionTaken, BlindsPosted, Game, HandStarted, PotAwarded, Showdown,
+                  ShownHand, Street, StreetDealt)
 from hand_history import HandHistoryWriter
 from match import Match, MatchOver, PlayerBusted
+from player import Player
 from referee import SPOTS, Audited, HistoryCheck, Referee, RuleBroken
 from simulation import Simulation
 
@@ -452,6 +453,62 @@ def test_a_folded_small_blind_gets_back_what_a_short_big_blind_couldnt_win():
         feed(TAPE, index, dropped)
 
 
+def paid_back_to(name, amount):
+    """Swaps a pot for one paying amount back to name, as if it were their own bet."""
+    return lambda referee, item: [("event", dataclasses.replace(
+        item, amount=amount, eligible=(name,), winners=(name,), uncalled=amount,
+        shares=(amount,)))]
+
+
+def test_chips_only_come_back_to_a_folded_small_blind_before_any_raise():
+    # The referee checks every pot paying chips back to a folded player against why that can
+    # happen at all, before comparing it with the pots it works out itself.
+    index = first(event(PotAwarded, returning))
+    refund = TAPE[index][1]
+    small_blind = refund.winners[0]
+
+    # The tape's only refund is heads-up, so this pays a pot back to some other player who
+    # folded, in a hand where one did.
+    def folded_besides_the_small_blind(referee):
+        return sorted(name for name in referee._folded if name != referee._blinds[0])
+
+    other = first(event(PotAwarded, lambda referee, item: folded_besides_the_small_blind(referee)))
+    with pytest.raises(RuleBroken, match=r"came back to .*, who folded, but only the small "
+                                         r"blind, .*, can fold with more in than everyone"):
+        feed(TAPE, other, lambda referee, item: paid_back_to(
+            folded_besides_the_small_blind(referee)[0], item.amount)(referee, item))
+    with pytest.raises(RuleBroken, match=rf"{refund.amount + 1} came back to {small_blind}, "
+                                         rf"who folded, {refund.amount + 1} of it uncalled, but "
+                                         r"the most anyone put in was \d+ and the next most \d+"):
+        feed(TAPE, index, paid_back_to(small_blind, refund.amount + 1))
+
+    # A hand where the small blind folded and the only raises came on the flop or later, so
+    # the whole hand has to be looked at.
+    def raised_after_preflop(referee, item):
+        raises = [record for record in referee._records if record.action == Action.RAISE]
+        return (referee._blinds[0] in referee._folded and raises
+                and all(record.street != Street.PREFLOP for record in raises))
+
+    raised = first(event(PotAwarded, raised_after_preflop))
+    with pytest.raises(RuleBroken, match="who folded, but there was a raise, so someone still "
+                                         "in put in more"):
+        feed(TAPE, raised, lambda referee, item: paid_back_to(referee._blinds[0], item.amount)(
+            referee, item))
+
+
+def test_a_folded_small_blind_three_handed_gets_back_the_most_put_in_less_the_next_most():
+    # The tape's only refund is heads-up, where the next most anyone put in is also the least,
+    # and nobody else folded. Here the button folds having put in nothing, and the small
+    # blind's 5 is measured from the big blind's 3.
+    referee = Referee(5, 10)
+    players = [Player("A", 100), Player("B", 100), Player("C", 3)]
+    Game(players, 5, 10, lambda player, game: (Action.FOLD, 0), rng=random.Random(1),
+         on_event=referee).play_hand()
+    assert referee.seen["folded chips returned"] == 1
+    assert [(pot.amount, pot.winners, pot.uncalled) for pot in referee.last_pots] == \
+        [(6, ("C",), 0), (2, ("B",), 2)]
+
+
 def test_only_the_last_pot_can_have_chips_coming_back():
     # Two folded players with more in than anyone still in would both get chips back, which
     # can't happen in a real hand: only a small blind folds with more in than a short big blind.
@@ -682,7 +739,8 @@ def test_an_agent_asked_or_told_about_another_seat_is_caught():
         def hand_over(self, result):
             pass
 
-    # Nobody is asked anything when everyone folds to the big blind, but they're all told.
+    # Heads-up, P1 has the button and folds straight away, so the agent playing P2 under P1's
+    # name is never asked anything. It's caught when it's told how the hand went.
     referee = Referee(1, 2)
     seats = [("P1", Audited(Folding(), referee, "P1")), ("P2", Audited(Folding(), referee, "P1"))]
     match = Match(seats, 30, 1, 2, rng=random.Random(4), on_event=referee)

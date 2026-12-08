@@ -25,9 +25,11 @@ class Payout:
     """One pot paid out at the end of a hand, with more detail than the (amount, winners) pairs
     play_hand returns.
 
-    eligible is everyone still in the hand who put in enough to win this pot, and winners is
-    the ones who did. Both run from the first player left of the button, and when the pot splits
-    unevenly, the first winner gets the odd chips.
+    For a pot that's won, eligible is everyone still in the hand who put in enough to win it,
+    and winners is the ones who did. Both run from the first player left of the button, and
+    when the pot splits unevenly, the first winner gets the odd chips. A pot with chips coming
+    back (see uncalled) is the exception: the player they go back to is its only eligible
+    player and its only winner, even if they folded and have no cards to show.
 
     uncalled is how many of the pot's chips are its winner's own bet that nobody else matched,
     which go back to them rather than being won. Only the last pot can have any. There are two

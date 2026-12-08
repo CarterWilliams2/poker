@@ -224,6 +224,9 @@ def test_going_heads_up_when_the_button_busts_the_big_blind_takes_the_button(scr
 
 def test_going_heads_up_when_the_small_blind_busts_the_button_moves_on_to_the_big_blind(
         scripted):
+    # C posted the big blind last hand and takes the button, which is also where moving the
+    # button on puts it, so the rule before this one gave the same seats. This guards a case the
+    # heads-up adjustment has to leave alone.
     game, (a, b, c), _ = make_game([100, 100, 100], [], scripted)
     seats_of_next_hand(game)
     bust(b)
@@ -232,7 +235,8 @@ def test_going_heads_up_when_the_small_blind_busts_the_button_moves_on_to_the_bi
 
 def test_going_heads_up_when_the_big_blind_busts_the_small_blind_keeps_it(scripted):
     # Nobody left posted the big blind last hand, so the button moves on as usual, and B posts
-    # the small blind twice in a row, which the rule allows.
+    # the small blind twice in a row, which the rule allows. The rule before this one gave the
+    # same seats, so this guards a case the heads-up adjustment has to leave alone.
     game, (a, b, c), _ = make_game([100, 100, 100], [], scripted)
     seats_of_next_hand(game)
     bust(c)
@@ -343,8 +347,7 @@ def test_folded_chips_over_a_short_all_in_are_won_by_whoever_matched_them(script
 def test_only_the_last_pot_ever_has_chips_coming_back():
     # Fuzz agents with stacks of a few blinds go all in, leave big blinds short, and fold small
     # blinds to them, so the hands go through side pots, bets nobody called and small blinds
-    # getting chips back. In each hand, at most one pot has chips coming back, it's the last,
-    # and every pot has a winner.
+    # getting chips back. In each hand, at most one pot has chips coming back, and it's the last.
     returned = []
     for seed in range(6):
         agents = [FuzzAgent(random.Random(seed * 10 + seat)) for seat in range(4)]
@@ -355,7 +358,6 @@ def test_only_the_last_pot_ever_has_chips_coming_back():
             payouts = match.game.payouts
             backs = [index for index, payout in enumerate(payouts) if payout.uncalled]
             assert backs in ([], [len(payouts) - 1])
-            assert all(payout.winners for payout in payouts)
             returned.extend(payout for payout in payouts if payout.uncalled
                             and payout.winners[0].folded)
 

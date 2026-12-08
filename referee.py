@@ -78,7 +78,10 @@ class Referee:
       chips nobody matched come back as the last pot's uncalled chips. A folded player's chips
       over the top level come back to them in a pot of their own after the others, since an
       all-in player only wins what they put in from each other player. Either way, only the
-      last pot ever has chips coming back.
+      last pot ever has chips coming back. Chips coming back to a folded player are also
+      checked against why they can, from the betting rather than the pots: they go to the
+      small blind, in a hand with no raise, and they're the most anyone put in less the next
+      most.
     - Chips: no stack is ever negative, and the stacks plus the chips put in this hand always
       add up to what the match started with. Everyone who runs out is reported busted after
       the hand, worst place first, and MatchOver's standings are the real stacks.
@@ -414,6 +417,8 @@ class Referee:
             self._betting_over("a pot was paid")
             self._expect_pots(showdown=False)
         self._check(self._phase == "pots", "a pot was paid outside a hand")
+        if event.uncalled and event.winners and event.winners[0] in self._folded:
+            self._check_folded_chips_returned(event)
         index = len(self.last_pots)
         amount, eligible, uncalled = self._pots[index]
         self._check((event.amount, event.eligible, event.uncalled) == (amount, eligible, uncalled),
@@ -437,6 +442,27 @@ class Referee:
         self.seen["uncalled bets"] += uncalled > 0
         if index == len(self._pots) - 1:
             self._hand_over()
+
+    def _check_folded_chips_returned(self, event: PotAwarded):
+        """Checks a pot paying chips back to a player who folded against why that can happen,
+        from the betting rather than from the pots. Folding means facing a bigger bet than your
+        own, and whoever made it put in more. So folding with more in than everyone still in
+        takes a bet nobody made: the full big blind over a big blind all in for less, before
+        anyone has put in that much. The only chips put in without choosing to are the blinds,
+        so it's the small blind, the hand had no raise, and nobody else put in as much: what
+        comes back is the most anyone put in less the next most, folded players included."""
+        name, small_blind = event.winners[0], self._blinds[0]
+        self._check(name == small_blind,
+                    f"{event.amount} came back to {name}, who folded, but only the small blind, "
+                    f"{small_blind}, can fold with more in than everyone still in")
+        self._check(all(record.action != Action.RAISE for record in self._records),
+                    f"{event.amount} came back to {name}, who folded, but there was a raise, so "
+                    f"someone still in put in more")
+        most, next_most = sorted(self._put_in.values(), reverse=True)[:2]
+        self._check(event.amount == event.uncalled == most - next_most,
+                    f"{event.amount} came back to {name}, who folded, {event.uncalled} of it "
+                    f"uncalled, but the most anyone put in was {most} and the next most "
+                    f"{next_most}")
 
     def _hand_over(self):
         # Every bet was checked to be no more than the player had, and the pots paid were
