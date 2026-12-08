@@ -86,7 +86,7 @@ Type `{"type": "start", "seed": 7}` and press Enter. After each `your_turn` line
 
 ## Review the table
 
-http://127.0.0.1:8000/dev/fixtures draws the poker table at every moment of the matches recorded in `fixtures/`, with every table size from 2 to 8 seats, and of a game played from your seat, with the bots' cards face down. Above each table is the message it was drawn from. It's there to check how the table looks after changing it. With [`npm run dev`](#develop) running, http://127.0.0.1:5173/dev/fixtures updates as you save.
+http://127.0.0.1:8000/dev/fixtures draws the poker table at every moment of the matches recorded in `fixtures/`, with every table size from 2 to 8 seats, and of a game played from your seat, with the bots' cards face down. `short-big-blind` has a small blind who folds getting back what a big blind all-in for less can't win. Above each table is the message it was drawn from. It's there to check how the table looks after changing it. With [`npm run dev`](#develop) running, http://127.0.0.1:5173/dev/fixtures updates as you save.
 
 The pot in the middle only counts chips already collected. A bet stays in front of its player until the betting round ends, so every number on the table adds up to the chips the match started with.
 
