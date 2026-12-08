@@ -1,7 +1,8 @@
 import random
 from fastapi.testclient import TestClient
 from server.app import app, showdown
-from server.engine import Card, Deck
+from server.engine import AGENTS, BOTS, Card, Deck
+from server.human import PlaySettings
 
 client = TestClient(app)
 
@@ -64,3 +65,14 @@ def test_a_kicker_can_beat_a_hand_with_the_same_name():
 def test_hands_that_tie_both_win():
     hands = showdown([cards("2H 3D"), cards("4C 5H")], cards("10S JS QS KS AS"))
     assert names_and_wins(hands) == [("Straight Flush", True), ("Straight Flush", True)]
+
+
+def test_bots_lists_the_engines_bots_in_order_with_what_each_does():
+    response = client.get("/api/bots")
+    assert response.status_code == 200
+    bots = response.json()
+    assert [bot["name"] for bot in bots] == list(AGENTS)
+    for bot in bots:
+        assert bot == {"name": bot["name"], "description": BOTS[bot["name"]].description}
+        # Each is a name a start message takes for an opponent.
+        PlaySettings(type="start", opponents=[bot["name"]])

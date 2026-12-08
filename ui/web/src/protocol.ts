@@ -72,9 +72,21 @@ export type TableMessage =
   | PotMessage
   | { type: 'busted'; name: string; place: number; table: TableState }
   | { type: 'match_over'; hands_played: number; standings: Standing[]; table: TableState }
-  | { type: 'match_start' | 'hand_start'; table: TableState }
+  | { type: 'match_start'; seed: number; table: TableState }
+  | { type: 'hand_start'; table: TableState }
 
 export type Message = TableMessage | { type: 'error'; message: string }
+
+// What the start message for /ws/play chooses. PROTOCOL.md describes each one. Without a seed,
+// the server picks one.
+export type PlaySettings = {
+  opponents: string[]
+  seat: number
+  chips: number
+  small_blind: number
+  big_blind: number
+  seed?: number
+}
 
 // The moves you can make at /ws/play. A raise's amount is the total to raise to.
 export type Move = { action: 'fold' | 'check' | 'call' } | { action: 'raise'; amount: number }

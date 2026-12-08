@@ -77,9 +77,11 @@ def play(choose=caller, **settings):
 
 @pytest.fixture(scope="module")
 def games():
-    """Games at every table size, short and deep stacks, with every way of playing."""
+    """Games at every table size, short and deep stacks, with every way of playing, from every
+    seat."""
     simple_bots = ["random", "calling", "aggressive", "random", "calling", "random", "random"]
-    found = [play(choose, opponents=simple_bots[:size], chips=chips, seed=seed)
+    found = [play(choose, opponents=simple_bots[:size], chips=chips, seed=seed,
+                  seat=1 + (seed + size) % (size + 1))
              for choose in (caller, folder, every_third_hand_folds, raiser)
              for size in range(1, 8) for chips in (4, 20) for seed in range(3)]
     found += [play(choose, opponents=[bot, "random"], chips=30, seed=seed)
@@ -140,7 +142,7 @@ def test_everyone_else_dealt_in_has_cards_face_down_until_they_fold_or_show(game
     assert folds
 
 
-def engine_game(choose, opponents, chips, seed):
+def engine_game(choose, opponents, chips, seed, seat=1):
     """Plays the same game on the engine directly, seated and seeded the way server/human.py
     does, and records each hand and each of your turns."""
     rng = random.Random(seed)
@@ -154,12 +156,14 @@ def engine_game(choose, opponents, chips, seed):
         turns.append((hand, legal, [card.value + card.suit for card in view.hand]))
         move = choose(legal, hand)
         return (Action(move[0]), move[1]) if isinstance(move, tuple) else (Action(move), 0)
-    seats = [(YOU, you)] + [(f"{bot.capitalize()} {number}",
-                             AGENTS[bot](random.Random(rng.random())))
-                            for number, bot in enumerate(opponents, start=2)]
-    match = Match(seats, chips, 1, 2, rng=random.Random(rng.random()))
+    numbers = [number for number in range(1, len(opponents) + 2) if number != seat]
+    bots = [(f"{bot.capitalize()} {number}", AGENTS[bot](random.Random(rng.random())))
+            for number, bot in zip(numbers, opponents)]
+    match = Match([*bots[:seat - 1], (YOU, you), *bots[seat - 1:]], chips, 1, 2,
+                  rng=random.Random(rng.random()))
+    you_in_the_match = match.players[seat - 1]
     hands = []
-    while not match.is_over() and match.players[0] not in match.eliminated:
+    while not match.is_over() and you_in_the_match not in match.eliminated:
         pots = match.play_hand()
         game = match.game
         left = [player for player in game.seated if not player.folded]
@@ -202,8 +206,9 @@ def reported_game(messages):
             "standings": [entry["name"] for entry in messages[-1]["standings"]]}
 
 
-# Many seeded games, against short and deep stacks, with every way of playing.
-HIDDEN_CARD_GAMES = [(choose, opponents, chips, seed)
+# Many seeded games, against short and deep stacks, with every way of playing, and you in each
+# seat in turn.
+HIDDEN_CARD_GAMES = [(choose, opponents, chips, seed, 1 + seed % (len(opponents) + 1))
                      for choose in (caller, folder, every_third_hand_folds, raiser)
                      for opponents, chips in ((["random", "calling"], 10),
                                               (["aggressive", "random", "calling"], 20),
@@ -218,10 +223,10 @@ def test_a_bots_cards_are_only_ever_sent_once_the_engine_shows_them_down():
     or wins with everyone else folded, never shows its cards, in any message: not the showdown, its
     best five cards or the pots."""
     seen = set()
-    for choose, opponents, chips, seed in HIDDEN_CARD_GAMES:
-        played = engine_game(choose, opponents, chips, seed)["hands"]
+    for choose, opponents, chips, seed, your_seat in HIDDEN_CARD_GAMES:
+        played = engine_game(choose, opponents, chips, seed, your_seat)["hands"]
         allowed_from_showdown = set()
-        for message in play(choose, opponents=opponents, chips=chips, seed=seed):
+        for message in play(choose, opponents=opponents, chips=chips, seed=seed, seat=your_seat):
             table = message["table"]
             if message["type"] == "hand_start":
                 hand = played[table["hand"] - 1]
@@ -242,20 +247,21 @@ def test_a_bots_cards_are_only_ever_sent_once_the_engine_shows_them_down():
     assert seen == {"a bot showed down", "a bot folded", "a bot won with everyone else folded"}
 
 
-@pytest.mark.parametrize("choose, opponents, chips, seed", [
-    (caller, ["random"], 20, 1),
-    (folder, ["random", "aggressive", "calling"], 30, 2),
+@pytest.mark.parametrize("choose, opponents, chips, seed, your_seat", [
+    (caller, ["random"], 20, 1, 1),
+    (folder, ["random", "aggressive", "calling"], 30, 2, 3),
     (every_third_hand_folds, ["random", "calling", "random", "aggressive", "random", "calling",
-                              "random"], 40, 3),
-    (caller, ["tuned", "strength", "tight"], 30, 4),
-    (every_third_hand_folds, OPPONENTS, 100, 5),
-    (raiser, ["random"], 20, 6),
-    (raiser, ["calling", "strength", "tight", "random"], 50, 13),
-    (raiser, OPPONENTS, 100, 8),
+                              "random"], 40, 3, 8),
+    (caller, ["tuned", "strength", "tight"], 30, 4, 1),
+    (every_third_hand_folds, OPPONENTS, 100, 5, 2),
+    (raiser, ["random"], 20, 6, 2),
+    (raiser, ["calling", "strength", "tight", "random"], 50, 13, 4),
+    (raiser, OPPONENTS, 100, 8, 1),
 ])
-def test_the_messages_match_what_the_engine_did(choose, opponents, chips, seed):
-    reported = reported_game(play(choose, opponents=opponents, chips=chips, seed=seed))
-    assert reported == engine_game(choose, opponents, chips, seed)
+def test_the_messages_match_what_the_engine_did(choose, opponents, chips, seed, your_seat):
+    reported = reported_game(play(choose, opponents=opponents, chips=chips, seed=seed,
+                                  seat=your_seat))
+    assert reported == engine_game(choose, opponents, chips, seed, your_seat)
     assert len(reported["turns"]) > 1
 
 
@@ -339,12 +345,41 @@ def test_without_a_seed_it_picks_one_that_replays_the_game():
 
 def test_the_defaults_seat_you_first_with_three_bots():
     settings = parse(PlaySettings, '{"type": "start"}')
-    assert (settings.opponents, settings.chips, settings.small_blind, settings.big_blind,
-            settings.seed) == (["tuned", "calling", "random"], 100, 1, 2, None)
+    assert (settings.opponents, settings.seat, settings.chips, settings.small_blind,
+            settings.big_blind, settings.seed) == (["tuned", "calling", "random"], 1, 100, 1, 2,
+                                                   None)
     first = play(folder, seed=1)[0]
     assert [other["name"] for other in first["table"]["seats"]] == [
         "You", "Tuned 2", "Calling 3", "Random 4"]
     assert all(other["chips"] == 100 for other in first["table"]["seats"])
+
+
+@pytest.mark.parametrize("your_seat, names", [
+    (1, ["You", "Calling 2", "Random 3", "Aggressive 4"]),
+    (2, ["Calling 1", "You", "Random 3", "Aggressive 4"]),
+    (4, ["Calling 1", "Random 2", "Aggressive 3", "You"]),
+])
+def test_you_sit_in_the_seat_chosen_with_the_bots_in_the_others_in_order(your_seat, names):
+    messages = play(caller, opponents=["calling", "random", "aggressive"], chips=20, seed=3,
+                    seat=your_seat)
+    assert [other["name"] for other in messages[0]["table"]["seats"]] == names
+    # Seat 1 has the button in the first hand, whoever sits there.
+    assert messages[1]["type"] == "hand_start"
+    assert messages[1]["table"]["button"] == names[0]
+
+
+def test_the_same_seed_shuffles_the_same_way_whichever_seat_you_take():
+    # With everyone calling, the first hand's board comes off the deck after the same number of
+    # hole cards, whoever they were dealt to.
+    boards, yours = set(), set()
+    for your_seat in (1, 2, 3):
+        messages = play(caller, opponents=["calling", "calling"], chips=20, seed=5, seat=your_seat)
+        river = next(message for message in messages if message.get("street") == "river")
+        assert river["table"]["hand"] == 1
+        boards.add(tuple(river["table"]["board"]))
+        yours.add(tuple(seat(river["table"], YOU)["cards"]))
+    assert len(boards) == 1
+    assert len(yours) == 3
 
 
 def test_the_chips_blinds_and_opponents_come_from_the_settings():
@@ -577,6 +612,9 @@ def test_a_message_that_is_not_a_move_gets_an_error_without_ending_the_game(addr
      "opponents: there's no bot called 'wizard', choose from aggressive"),
     ('{"type": "start", "bots": ["random"]}', "bots: Extra inputs"),
     ('{"type": "start", "chips": 0}', "chips"),
+    ('{"type": "start", "seat": 0}', "seat: Input should be greater than or equal to 1"),
+    ('{"type": "start", "seat": "2"}', "seat: Input should be a valid integer"),
+    ('{"type": "start", "opponents": ["random"], "seat": 3}', "seat: there are only 2 seats"),
     ('{"type": "start", "small_blind": 3, "big_blind": 2}',
      "small_blind can't be more than big_blind"),
     ('{"type": "act", "action": "call"}', "type"),

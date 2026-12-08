@@ -97,7 +97,7 @@ The engine decides all of this: who shows down, the hands, the pots, who wins ea
 
 ## Playing against bots: `/ws/play`
 
-You sit at a table with bots, in the first seat, called `You`, and the server asks for your move whenever it's your turn.
+You sit at a table with bots, in the seat you choose, called `You`, and the server asks for your move whenever it's your turn.
 
 1. The browser opens the socket and sends `start`.
 2. The server sends the same messages as watching, from `match_start` to `match_over`, and a `your_turn` whenever it needs your move. It waits for an `act` before going on.
@@ -106,12 +106,13 @@ You sit at a table with bots, in the first seat, called `You`, and the server as
 ### `start`
 
 ```json
-{"type": "start", "opponents": ["tuned", "calling", "random"], "chips": 100, "small_blind": 1, "big_blind": 2, "seed": 7}
+{"type": "start", "opponents": ["tuned", "calling", "random"], "seat": 2, "chips": 100, "small_blind": 1, "big_blind": 2, "seed": 7}
 ```
 
 | Field | Default | Meaning |
 |---|---|---|
-| `opponents` | `["tuned", "calling", "random"]` | The bot in each seat after yours, 1 to 7 of them, by their names in the engine's `simulate.AGENTS`. They're named after the bot and their seat, so the defaults are `Tuned 2`, `Calling 3` and `Random 4`. |
+| `opponents` | `["tuned", "calling", "random"]` | The bots, 1 to 7 of them, by their names in the engine's `simulate.AGENTS`, which `GET /api/bots` lists with what each one does. They sit in the seats other than yours, in this order. They're named after the bot and their seat, so the defaults are `Tuned 2`, `Calling 3` and `Random 4`, and with `"seat": 2` they're `Tuned 1`, `Calling 3` and `Random 4`. |
+| `seat` | 1 | Your seat, counting round the table from seat 1, which has the button in the first hand. It can be any seat from 1 to one more than the number of `opponents`. The `table`'s `seats` are in this order, so you're at that place in them. Whichever seat you take, the same `seed` shuffles the deck the same way. |
 | `chips`, `small_blind`, `big_blind`, `seed` | 100, 1, 2, picked by the server | The same as for watching. The same `seed` and the same moves get exactly the same messages. |
 
 Only `type` is required, and anything else gets an `error`, the same as for watching.

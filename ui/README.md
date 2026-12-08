@@ -65,7 +65,15 @@ The same `seed` always gives exactly the same match. When the match is over the 
 
 ## Play
 
-http://127.0.0.1:8000/play seats you at a table with three of the engine's bots: Tuned, the strongest, Calling, which calls every bet, and Random, which does anything. Everyone starts with 100 chips, and the blinds are 1 and 2. You sit at the bottom, as **You**. Reload the page for a new game.
+http://127.0.0.1:8000/play first asks what game you want. It starts out as you in seat 1 against three of the engine's bots: Tuned, the strongest, Calling, which calls every bet, and Random, which does anything. Everyone has 100 chips, and the blinds are 1 and 2. Before you start, you can:
+
+- Change the bot in any seat, from all the engine's bots. A line beside each says what it does.
+- Add opponents, up to 7, or remove them, down to 1. A new one goes in the last seat.
+- Choose your seat. Seat 1 has the button in the first hand, and play goes round in seat order. The bots keep their order around you as you move.
+- Set the chips everyone starts with, and the blinds.
+- Give a seed. The same seed, settings and moves play the same game again. Leave it empty for a different game each time.
+
+A number that won't work, like a small blind bigger than the big blind, is listed under the boxes, and **Start the game** waits until it's put right. Once the game starts you sit at the bottom of the table as **You**, whichever seat you chose, with the others round from you in seat order. The game's seed shows above the table, to play it again. Reload the page to set up another game.
 
 The bots' moves play back at the same pace as watching, and the same playback buttons work here. The bots' cards are face down, and only turn over if they're still in at the showdown. A bot that folds, or wins when everyone else folds, never shows its cards. When it's your turn, the line above the table says so and buttons below it offer your moves:
 
@@ -82,7 +90,7 @@ The page plays over `ws://127.0.0.1:8000/ws/play`. You can play from the termina
 .venv/bin/python -m websockets ws://127.0.0.1:8000/ws/play
 ```
 
-Type `{"type": "start", "seed": 7}` and press Enter. After each `your_turn` line, type a move such as `{"type": "act", "action": "call"}` or `{"type": "act", "action": "raise", "amount": 8}`. A move you can't make, like checking when there's a bet, gets an `error` line, and the game waits for another. [`PROTOCOL.md`](PROTOCOL.md) describes the messages. Pressing Ctrl-D leaves, which ends the game.
+Type `{"type": "start", "seed": 7}` and press Enter. To choose the game, add the same settings as the page, like `{"type": "start", "opponents": ["tuned", "random"], "seat": 2, "chips": 50, "seed": 7}`. http://127.0.0.1:8000/api/bots lists the bots to choose from. After each `your_turn` line, type a move such as `{"type": "act", "action": "call"}` or `{"type": "act", "action": "raise", "amount": 8}`. A move you can't make, like checking when there's a bet, gets an `error` line, and the game waits for another. [`PROTOCOL.md`](PROTOCOL.md) describes the messages. Pressing Ctrl-D leaves, which ends the game.
 
 ## Review the table
 

@@ -501,6 +501,143 @@ code {
   padding-top: 0.5rem;
 }
 
+/* Choosing a game: the seats on the left, and the chips, blinds and seed beside them. */
+.play-setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 17rem;
+  align-items: start;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.setup-panel {
+  min-width: 0;
+  margin: 0;
+  padding: 0.75rem 1rem 1rem;
+  border: none;
+  border-radius: 0.75rem;
+  background: rgb(0 0 0 / 25%);
+}
+
+/* Floated, the legend sits inside the panel like a heading, rather than on its edge. */
+.setup-panel legend {
+  float: left;
+  width: 100%;
+  margin-bottom: 0.5rem;
+  padding: 0;
+  font-weight: 700;
+}
+
+.setup-panel legend + * {
+  clear: both;
+}
+
+.play-setup select,
+.play-setup input {
+  box-sizing: border-box;
+  padding: 0.4rem 0.6rem;
+  border: none;
+  border-radius: 0.5rem;
+  background: #fffdf8;
+  color: #1b1b1b;
+  font: inherit;
+}
+
+.setup-hint,
+.setup-description {
+  font-size: 0.85rem;
+  opacity: 0.8;
+}
+
+/* One seat to a row: its number, then you, or a bot, what it does and a button to take it away. */
+.setup-seats {
+  margin: 0.75rem 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: seat;
+}
+
+.setup-seats li {
+  display: grid;
+  grid-template-columns: 1.25rem 8rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.25rem;
+  padding: 0.15rem 0;
+}
+
+/* The seat's number, drawn here because a grid hides the list's own. */
+.setup-seats li::before {
+  counter-increment: seat;
+  content: counter(seat);
+  text-align: right;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+.setup-you {
+  font-weight: 700;
+}
+
+.setup-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+/* Buttons that change the seats, quieter than the one that starts the game. */
+.setup-quiet {
+  padding: 0.3rem 0.9rem;
+  background: rgb(0 0 0 / 30%);
+  color: inherit;
+  font-size: 0.9rem;
+  box-shadow: none;
+}
+
+.setup-quiet:hover:not(:disabled) {
+  background: rgb(0 0 0 / 45%);
+}
+
+.setup-field {
+  display: grid;
+  gap: 0.25rem;
+  margin-bottom: 0.6rem;
+}
+
+.setup-field input {
+  width: 100%;
+  min-width: 0;
+}
+
+/* The blinds side by side. */
+.setup-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 0.75rem;
+}
+
+.setup-problems {
+  margin: 0.75rem 0 0;
+  padding: 0.6rem 0.8rem 0.6rem 1.8rem;
+  border-radius: 0.5rem;
+  background: rgb(0 0 0 / 30%);
+  font-size: 0.9rem;
+}
+
+.setup-numbers button[type='submit'] {
+  width: 100%;
+  margin-top: 0.75rem;
+}
+
+/* The game's seed, quietly beside the playback controls. */
+.play > header .seed {
+  margin-right: 0;
+  font-size: 0.85rem;
+  opacity: 0.7;
+}
+
 /* A bet or raise: a slider and a box for the total, and the button that makes it. */
 .raise {
   display: flex;

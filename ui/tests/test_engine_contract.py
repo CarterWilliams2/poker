@@ -13,8 +13,8 @@ import dataclasses
 import random
 import pytest
 from server import engine
-from server.engine import (AGENTS, Action, Card, Deck, MAX_PLAYERS, MIN_PLAYERS, Match, PotAwarded,
-                           Showdown, TableView, best_five, evaluate, hand_name)
+from server.engine import (AGENTS, Action, BOTS, Card, Deck, MAX_PLAYERS, MIN_PLAYERS, Match,
+                           PotAwarded, Showdown, TableView, best_five, evaluate, hand_name)
 
 RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"]
 SUITS = ["H", "D", "C", "S"]
@@ -182,6 +182,16 @@ def test_agents_makes_a_bot_from_a_seeded_rng():
 def test_agents_has_the_simple_bots_the_samples_use():
     # server/fixtures.py records its sample matches with these.
     assert {"random", "calling"} <= set(AGENTS)
+
+
+@pins("BOTS")
+def test_bots_describes_every_bot_in_agents_in_the_same_order():
+    # /api/bots lists each bot by its name in AGENTS, with its description, in the engine's order,
+    # for the web app to offer them.
+    assert list(BOTS) == list(AGENTS)
+    for name, bot in BOTS.items():
+        assert bot.build is AGENTS[name]
+        assert isinstance(bot.description, str) and bot.description.endswith(".")
 
 
 @pins("Match")

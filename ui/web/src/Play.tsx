@@ -1,19 +1,29 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { playGame } from './api.ts'
 import { bubblesAt, payoutAt, sweptBets } from './events.ts'
 import HandLog from './HandLog.tsx'
 import { handLog, ordinal } from './log.ts'
 import { PlaybackControls } from './Playback.tsx'
 import Moves from './Moves.tsx'
-import { YOU, type Move, type TableMessage } from './protocol.ts'
+import PlaySetup from './PlaySetup.tsx'
+import { YOU, type Move, type PlaySettings, type TableMessage } from './protocol.ts'
 import Table from './Table.tsx'
 import { useMatch } from './useMatch.tsx'
 
-// Plays a game against bots, from the seat at the bottom of the table. The bots' moves play back
-// at a pace you can follow, and when the playback reaches your turn, buttons below the table make
-// your move. Loading the page starts a new game.
+// The page where you play: first you choose the game, then you play it. Loading the page starts
+// over.
 export default function Play() {
-  const { messages, playback, problem, refusals, send } = useMatch(playGame)
+  const [settings, setSettings] = useState<PlaySettings | null>(null)
+  return settings ? <PlayGame settings={settings} /> : <PlaySetup onStart={setSettings} />
+}
+
+// Plays a game against bots, chosen by settings, from the seat at the bottom of the table. The
+// bots' moves play back at a pace you can follow, and when the playback reaches your turn, buttons
+// below the table make your move.
+export function PlayGame({ settings }: { settings: PlaySettings }) {
+  // The same function for as long as the game goes on, so the game is only started once.
+  const open = useMemo(() => playGame(settings), [settings])
+  const { messages, playback, problem, refusals, send } = useMatch(open)
   // The turn you last moved on, by the index of its message, the move, and how many moves the
   // server had turned down by then. A move it turns down gives you the buttons back.
   const [moved, setMoved] = useState<{ at: number; move?: Move; refusals: number }>({
@@ -41,6 +51,8 @@ export default function Play() {
         ) : (
           <p>{progress(message)}</p>
         )}
+        {/* Choosing it again, with the same settings and moves, plays the same game. */}
+        {messages[0]?.type === 'match_start' && <p className="seed">Seed {messages[0].seed}</p>}
         {message && <PlaybackControls playback={playback} />}
       </header>
       {message && (
@@ -66,7 +78,7 @@ export default function Play() {
                   The server turned that move down: {refusals.at(-1)}
                 </p>
               )}
-              {message.type === 'match_over' && <p>Reload the page to play again.</p>}
+              {message.type === 'match_over' && <p>Reload the page to set up another game.</p>}
             </div>
           </div>
           <HandLog log={handLog(messages, shown)} />

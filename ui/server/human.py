@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from server.engine import MAX_PLAYERS, MIN_PLAYERS, Action, TableView
 from server.watch import MatchReporter, TableSettings, bot_seats, known_bots, parse, pick_seed
 
-# The person playing. Their seat is the first one, which the web app draws at the bottom.
+# The person playing, in whichever seat they chose. The web app draws them at the bottom.
 YOU = "You"
 
 # Who you play against unless the start message says otherwise: the best bot, one that calls
@@ -14,14 +14,24 @@ YOU = "You"
 OPPONENTS = ["tuned", "calling", "random"]
 
 class PlaySettings(TableSettings):
-    """The start message for playing, which chooses your opponents."""
+    """The start message for playing, which chooses your opponents and your seat."""
     opponents: list[str] = Field(default_factory=lambda: list(OPPONENTS),
                                  min_length=MIN_PLAYERS - 1, max_length=MAX_PLAYERS - 1)
+    # Counting from 1, the seat with the button in the first hand. The bots sit in the others, in
+    # the order of opponents.
+    seat: int = Field(default=1, ge=1)
 
     @field_validator("opponents")
     @classmethod
     def opponents_exist(cls, opponents: list[str]):
         return known_bots(opponents)
+
+    @model_validator(mode="after")
+    def seat_at_the_table(self):
+        seats = len(self.opponents) + 1
+        if self.seat > seats:
+            raise ValueError(f"seat: there are only {seats} seats")
+        return self
 
 class Move(BaseModel):
     """An act message, your move when it's your turn."""
@@ -130,7 +140,12 @@ class PlayGame:
         # Seeds the bots and then the deck, the way server/watch.py does.
         rng = random.Random(seed)
         self.human = HumanAgent(self._your_turn)
-        seats = [(YOU, self.human), *bot_seats(settings.opponents, rng, first_number=2)]
+        # Each bot is numbered by its seat, skipping yours, and seeded in the order of opponents,
+        # so the same seed shuffles the deck the same way whichever seat you take.
+        seat = settings.seat
+        numbers = [number for number in range(1, len(settings.opponents) + 2) if number != seat]
+        bots = bot_seats(settings.opponents, rng, numbers)
+        seats = [*bots[:seat - 1], (YOU, self.human), *bots[seat - 1:]]
         self._reporter = MatchReporter(settings, seats, seed, random.Random(rng.random()), send,
                                        viewer=YOU)
 

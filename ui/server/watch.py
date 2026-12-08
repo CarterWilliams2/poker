@@ -61,11 +61,13 @@ def pick_seed(settings: TableSettings):
     """The settings' seed, or a new one when they have none, so that any match can be replayed."""
     return random.randrange(2 ** 32) if settings.seed is None else settings.seed
 
-def bot_seats(bots: list[str], rng: random.Random, first_number: int = 1):
-    """A named seat for each bot, numbered from first_number, like "Tuned 1". Each bot gets its own
-    random source from rng, the way simulate.py seeds them."""
+def bot_seats(bots: list[str], rng: random.Random, numbers: list[int] | None = None):
+    """A named seat for each bot, numbered by the seat it sits in, like "Tuned 1". That's from 1 up
+    unless numbers gives each bot's. Each bot gets its own random source from rng, in the order of
+    bots, the way simulate.py seeds them."""
+    numbers = range(1, len(bots) + 1) if numbers is None else numbers
     return [(f"{bot.capitalize()} {number}", AGENTS[bot](random.Random(rng.random())))
-            for number, bot in enumerate(bots, start=first_number)]
+            for number, bot in zip(numbers, bots)]
 
 def card_texts(cards):
     return [card_text(card) for card in cards]

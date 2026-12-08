@@ -3,12 +3,21 @@ import { StrictMode } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { pauseAfter } from './events.ts'
 import { FakeSocket, sockets, useFakeSockets } from './fakeSocket.ts'
-import Play from './Play.tsx'
-import type { ActionMessage, TableMessage, YourTurnMessage } from './protocol.ts'
+import Play, { PlayGame } from './Play.tsx'
+import type { ActionMessage, PlaySettings, TableMessage, YourTurnMessage } from './protocol.ts'
 import PLAYING from '../../fixtures/playing.json'
 
-// A game recorded from the server, with a script making your moves.
+// A game recorded from the server, with a script making your moves, and the settings it was
+// played with, from server/fixtures.py.
 const GAME = PLAYING as TableMessage[]
+const SETTINGS: PlaySettings = {
+  opponents: ['random', 'calling'],
+  seat: 1,
+  chips: 20,
+  small_blind: 1,
+  big_blind: 2,
+  seed: 104,
+}
 const TURNS = GAME.flatMap((message, index) => (message.type === 'your_turn' ? [index] : []))
 
 beforeEach(useFakeSockets)
@@ -19,9 +28,9 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-// Opens the page and connects it to the server.
+// Opens the game and connects it to the server.
 function playing() {
-  const page = render(<Play />)
+  const page = render(<PlayGame settings={SETTINGS} />)
   sockets[0].connect()
   return page
 }
@@ -76,13 +85,40 @@ const faceDown = (name: string) =>
   within(screen.getByRole('region', { name })).queryAllByRole('img', { name: 'Face-down card' })
     .length
 
-test('asks this address for a game, once connected', () => {
-  render(<Play />)
+test('asks this address for the game chosen, once connected', () => {
+  render(<PlayGame settings={SETTINGS} />)
   expect(sockets[0].url).toBe(`ws://${location.host}/ws/play`)
   expect(sockets[0].sent).toEqual([])
   sockets[0].connect()
-  expect(sockets[0].sent).toEqual(['{"type":"start"}'])
+  expect(sockets[0].sent.map((text) => JSON.parse(text))).toEqual([{ type: 'start', ...SETTINGS }])
   expect(status()).toBe('Starting the game…')
+})
+
+test("shows the game's seed once it starts, to play it again", () => {
+  playing()
+  expect(screen.queryByText(/^Seed/)).toBeNull()
+  sockets[0].receive(GAME[0])
+  expect(screen.getByText('Seed 104')).toBeTruthy()
+})
+
+test('the page asks for your game first, then plays the one chosen', async () => {
+  const bots = ['random', 'calling', 'tuned'].map((name) => ({ name, description: `${name}.` }))
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => bots }))
+  render(<Play />)
+  await act(async () => {})
+  expect(sockets).toEqual([])
+  fireEvent.change(screen.getByRole('combobox', { name: 'Your seat' }), { target: { value: '3' } })
+  click('Start the game')
+  expect(screen.queryByRole('form', { name: 'Your game' })).toBeNull()
+  sockets[0].connect()
+  expect(JSON.parse(sockets[0].sent[0])).toEqual({
+    type: 'start',
+    opponents: ['tuned', 'calling', 'random'],
+    seat: 3,
+    chips: 100,
+    small_blind: 1,
+    big_blind: 2,
+  })
 })
 
 test('offers your moves only once the moves before yours have played back', () => {
@@ -232,7 +268,7 @@ test('says where you finished when the game is over', () => {
   for (const _ of GAME) fireEvent.click(screen.getByRole('button', { name: 'Step' }))
   expect(status()).toBe('You finished 2nd after 8 hands')
   expect(moves()).toEqual([])
-  expect(screen.getByText('Reload the page to play again.')).toBeTruthy()
+  expect(screen.getByText('Reload the page to set up another game.')).toBeTruthy()
 })
 
 test('says when you won, and in one hand', () => {
@@ -281,7 +317,7 @@ test('leaving the page closes the connection, which ends the game', () => {
 test('under StrictMode only one game is played, and moves go to it', () => {
   render(
     <StrictMode>
-      <Play />
+      <PlayGame settings={SETTINGS} />
     </StrictMode>,
   )
   for (const socket of sockets) socket.connect()
@@ -289,7 +325,8 @@ test('under StrictMode only one game is played, and moves go to it', () => {
   for (const message of GAME.slice(0, TURNS[0] + 1)) sockets[1].receive(message)
   for (const message of GAME.slice(0, TURNS[0])) wait(pauseAfter(message))
   click('Call 2')
-  expect(sockets[1].sent).toEqual(['{"type":"start"}', '{"type":"act","action":"call"}'])
+  expect(sockets[1].sent.slice(1)).toEqual(['{"type":"act","action":"call"}'])
+  expect(JSON.parse(sockets[1].sent[0])).toEqual({ type: 'start', ...SETTINGS })
   expect(sockets[0].sent).toEqual([])
 })
 
