@@ -81,9 +81,9 @@ def _play(chunk: Chunk):
     history = HistoryCheck()
     referee = Referee(chunk.small_blind, chunk.big_blind, history)
     writer = HandHistoryWriter(history, on_event=referee)
-    seats = [(f"{bot} {seat}", Audited(STRESS_BOTS[bot](random.Random(rng.getrandbits(64))),
-                                       referee))
-             for seat, bot in enumerate(chunk.bots, start=1)]
+    names = [f"{bot} {seat}" for seat, bot in enumerate(chunk.bots, start=1)]
+    seats = [(name, Audited(STRESS_BOTS[bot](random.Random(rng.getrandbits(64))), referee, name))
+             for name, bot in zip(names, chunk.bots)]
     deck = random.Random(rng.getrandbits(64))
     if chunk.kind == TOURNAMENT:
         # Simulation hands over each game's Match once it's over, so the Payouts its game kept

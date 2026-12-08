@@ -20,7 +20,8 @@ from table_view import ActionRecord, HandResult, LegalActions, PotResult, SeatVi
 SPOTS = ("hands", "showdowns", "side pots", "split pots", "odd chips", "uncalled bets",
          "short blinds", "calls all-in for less", "short all-in raises",
          "raises closed by a short all-in", "boards run out with no betting left",
-         "everyone all-in", "folded chips over every bet left in", "busted", "matches over")
+         "everyone all-in", "folded chips returned", "buttons moved for heads-up", "busted",
+         "matches over")
 
 _NEXT_STREET = {Street.PREFLOP: Street.FLOP, Street.FLOP: Street.TURN, Street.TURN: Street.RIVER}
 _NEW_CARDS = {Street.FLOP: 3, Street.TURN: 1, Street.RIVER: 1}
@@ -59,9 +60,10 @@ class Referee:
     """Checks the events of one match after another, as a Match's on_event, and raises
     RuleBroken at the first that breaks the rules of no-limit Texas hold'em:
 
-    - Each hand: the button moves on to the next player with chips, everyone with chips is
-      dealt in with the stack the last hand left them, the blinds sit in the right seats and
-      post what they owe or all they have, and no card is dealt twice.
+    - Each hand: the button moves on to the next player with chips, except that heads-up the
+      last hand's big blind takes it if still in, so nobody posts the big blind twice in a row.
+      Everyone with chips is dealt in with the stack the last hand left them, the blinds sit in
+      the right seats and post what they owe or all they have, and no card is dealt twice.
     - Each action: it's the turn of the player making it, and the move is one LegalActions
       would offer: a check only with nothing to call, and a call only with something to call,
       of all it costs or all the player has. A raise is only allowed when someone else could
@@ -71,10 +73,15 @@ class Referee:
     - Each street is dealt only once the betting is over and two or more players are left,
       and there's a showdown only after the river, of the two or more hands still in.
     - Each pot holds what everyone put in between one level and the next of what the players
-      still in put in, folded players' chips over the top level going in the last one. Only
-      players who put in at least its level can win it, and it goes to the best of their
-      hands, split evenly with any odd chips to the first. The top bettor's chips nobody
-      matched come back as the last pot's uncalled chips.
+      still in put in. Only players who put in at least its level can win it, and it goes to
+      the best of their hands, split evenly with any odd chips to the first. The top bettor's
+      chips nobody matched come back as the last pot's uncalled chips. A folded player's chips
+      over the top level come back to them in a pot of their own after the others, since an
+      all-in player only wins what they put in from each other player. Either way, only the
+      last pot ever has chips coming back. Chips coming back to a folded player are also
+      checked against why they can, from the betting rather than the pots: they go to the
+      small blind, in a hand with no raise, and they're the most anyone put in less the next
+      most.
     - Chips: no stack is ever negative, and the stacks plus the chips put in this hand always
       add up to what the match started with. Everyone who runs out is reported busted after
       the hand, worst place first, and MatchOver's standings are the real stacks.
@@ -166,6 +173,12 @@ class Referee:
             after = self._table.index(self._button) + 1
             button = next(name for name in self._table[after:] + self._table[:after]
                           if self._stacks[name] > 0)
+            # Heads-up, the last hand's big blind takes the button if still in, so nobody posts
+            # the big blind twice in a row, as the Poker TDA rule "Button in Heads-up" has it.
+            last_big_blind = self._blinds[1]
+            if len(with_chips) == 2 and last_big_blind in with_chips:
+                self.seen["buttons moved for heads-up"] += button != last_big_blind
+                button = last_big_blind
             at = with_chips.index(button)
             self._check(names == with_chips[at:] + with_chips[:at],
                         f"dealt in {names}, but everyone with chips from the next button, "
@@ -383,14 +396,19 @@ class Referee:
             amount = sum(min(chips, level) - min(chips, previous) for chips in put_in.values())
             pots.append([amount, tuple(name for name in players if put_in[name] >= level), 0])
             previous = level
-        # Folded players' chips over every level go in the last pot, as game.py has it. That
-        # only happens when a small blind folds to a big blind all in for less than it.
-        dead = sum(put_in.values()) - sum(pot[0] for pot in pots)
-        pots[-1][0] += dead
-        self.seen["folded chips over every bet left in"] += dead > 0
         top = max(players, key=lambda name: put_in[name])
         others = max(chips for name, chips in put_in.items() if name != top)
         pots[-1][2] = max(0, put_in[top] - others)
+        # A folded player's chips over everyone still in come back to them, as nobody left can
+        # win them. Only a small blind folding to a big blind all in for less has any.
+        refunds = [[put_in[name] - put_in[top], (name,), put_in[name] - put_in[top]]
+                   for name in left_of_button if put_in[name] > put_in[top]]
+        self.seen["folded chips returned"] += bool(refunds)
+        pots += refunds
+        returned = [number for number, pot in enumerate(pots, start=1) if pot[2] > 0]
+        self._check(returned in ([], [len(pots)]),
+                    f"chips came back from pots {returned} of {len(pots)}, but only the last "
+                    f"pot can have any")
         self._pots = [tuple(pot) for pot in pots]
         self._phase = "pots"
 
@@ -399,6 +417,8 @@ class Referee:
             self._betting_over("a pot was paid")
             self._expect_pots(showdown=False)
         self._check(self._phase == "pots", "a pot was paid outside a hand")
+        if event.uncalled and event.winners and event.winners[0] in self._folded:
+            self._check_folded_chips_returned(event)
         index = len(self.last_pots)
         amount, eligible, uncalled = self._pots[index]
         self._check((event.amount, event.eligible, event.uncalled) == (amount, eligible, uncalled),
@@ -422,6 +442,27 @@ class Referee:
         self.seen["uncalled bets"] += uncalled > 0
         if index == len(self._pots) - 1:
             self._hand_over()
+
+    def _check_folded_chips_returned(self, event: PotAwarded):
+        """Checks a pot paying chips back to a player who folded against why that can happen,
+        from the betting rather than from the pots. Folding means facing a bigger bet than your
+        own, and whoever made it put in more. So folding with more in than everyone still in
+        takes a bet nobody made: the full big blind over a big blind all in for less, before
+        anyone has put in that much. The only chips put in without choosing to are the blinds,
+        so it's the small blind, the hand had no raise, and nobody else put in as much: what
+        comes back is the most anyone put in less the next most, folded players included."""
+        name, small_blind = event.winners[0], self._blinds[0]
+        self._check(name == small_blind,
+                    f"{event.amount} came back to {name}, who folded, but only the small blind, "
+                    f"{small_blind}, can fold with more in than everyone still in")
+        self._check(all(record.action != Action.RAISE for record in self._records),
+                    f"{event.amount} came back to {name}, who folded, but there was a raise, so "
+                    f"someone still in put in more")
+        most, next_most = sorted(self._put_in.values(), reverse=True)[:2]
+        self._check(event.amount == event.uncalled == most - next_most,
+                    f"{event.amount} came back to {name}, who folded, {event.uncalled} of it "
+                    f"uncalled, but the most anyone put in was {most} and the next most "
+                    f"{next_most}")
 
     def _hand_over(self):
         # Every bet was checked to be no more than the player had, and the pots paid were
@@ -493,9 +534,12 @@ class Referee:
 
     # Checking what the engine shows
 
-    def check_view(self, view: TableView):
+    def check_view(self, view: TableView, seat: str | None = None):
         """Checks the view an agent is about to decide from: it's their turn, they see the
-        table as it is, and view.legal offers exactly the moves the rules allow."""
+        table as it is, and view.legal offers exactly the moves the rules allow. Given the seat
+        the agent plays, it checks the view is that seat's too."""
+        self._check(seat is None or view.name == seat,
+                    f"{seat}'s agent was asked to act for {view.name}")
         turn = self.next_to_act()
         self._check(view.name == turn, f"{view.name} was asked to act, but it's {turn}'s turn")
         # Field by field rather than with plain, which would be slow for every decision.
@@ -511,9 +555,12 @@ class Referee:
         shown["hand"], shown["community_cards"] = plain(view.hand), plain(view.community_cards)
         self._check_fields(f"{turn} was shown", shown, expected)
 
-    def check_hand_over(self, result: HandResult):
+    def check_hand_over(self, result: HandResult, seat: str | None = None):
         """Checks what a player is told once a hand is over: the board, every stack and what
-        each player won, the actions, the pots, and the hands shown if there was a showdown."""
+        each player won, the actions, the pots, and the hands shown if there was a showdown.
+        Given the seat the agent plays, it checks the result is for that seat."""
+        self._check(seat is None or result.name == seat,
+                    f"{seat}'s agent was told how the hand went for {result.name}")
         self._check(self._phase is None and result.name in self._seats,
                     f"{result.name} was told about a hand that isn't over or they weren't in")
         if self._result is None:
@@ -554,21 +601,23 @@ class Referee:
 
 
 class Audited:
-    """An agent that has a Referee check every view of the table it's given before deciding,
-    and what it's told after every hand before passing that on to the agent's own hand_over,
-    if it has one. Only for a Match playing in this process with the referee as its on_event,
-    so the referee has seen every event up to the decision or the end of the hand."""
+    """An agent, playing seat, that has a Referee check every view of the table it's given
+    before deciding, and what it's told after every hand before passing that on to the agent's
+    own hand_over, if it has one. Both must be for seat. Only for a Match playing in this
+    process with the referee as its on_event, so the referee has seen every event up to the
+    decision or the end of the hand."""
 
-    def __init__(self, agent, referee: Referee):
+    def __init__(self, agent, referee: Referee, seat: str):
         self._agent = agent
         self._referee = referee
+        self._seat = seat
         self._hand_over = getattr(agent, "hand_over", None)
 
     def __call__(self, view: TableView):
-        self._referee.check_view(view)
+        self._referee.check_view(view, self._seat)
         return self._agent(view)
 
     def hand_over(self, result: HandResult):
-        self._referee.check_hand_over(result)
+        self._referee.check_hand_over(result, self._seat)
         if self._hand_over:
             self._hand_over(result)

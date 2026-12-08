@@ -1,4 +1,8 @@
-from game import Action, Game, Payout, Street
+import random
+from fuzz_agent import FuzzAgent
+from game import (Action, ActionTaken, BlindsPosted, Game, HandStarted, Payout, PotAwarded,
+                  Street)
+from match import Match
 from player import Player
 from conftest import stack_deck
 
@@ -195,21 +199,171 @@ def test_button_moves_and_skips_busted_players(scripted):
     assert a.committed_this_hand == 10
 
 
+def bust(player):
+    """Leaves player with no chips, as if they lost them all this hand."""
+    player.raise_to(player.committed_this_round + player.chips)
+
+
+def seats_of_next_hand(game):
+    game.start_hand()
+    return [p.name for p in game.seated]
+
+
+def test_going_heads_up_when_the_button_busts_the_big_blind_takes_the_button(scripted):
+    # A had the button, B the small blind and C the big blind. Moving the button on to B would
+    # have C post the big blind again, so C takes the button and the small blind instead. From
+    # then on the button goes back and forth.
+    game, (a, b, c), _ = make_game([100, 100, 100], [], scripted)
+    assert seats_of_next_hand(game) == ["A", "B", "C"]
+    bust(a)
+    assert seats_of_next_hand(game) == ["C", "B"]
+    assert (c.committed_this_hand, b.committed_this_hand) == (5, 10)
+    assert seats_of_next_hand(game) == ["B", "C"]
+    assert seats_of_next_hand(game) == ["C", "B"]
+
+
+def test_going_heads_up_when_the_small_blind_busts_the_button_moves_on_to_the_big_blind(
+        scripted):
+    # C posted the big blind last hand and takes the button, which is also where moving the
+    # button on puts it, so the rule before this one gave the same seats. This guards a case the
+    # heads-up adjustment has to leave alone.
+    game, (a, b, c), _ = make_game([100, 100, 100], [], scripted)
+    seats_of_next_hand(game)
+    bust(b)
+    assert seats_of_next_hand(game) == ["C", "A"]
+
+
+def test_going_heads_up_when_the_big_blind_busts_the_small_blind_keeps_it(scripted):
+    # Nobody left posted the big blind last hand, so the button moves on as usual, and B posts
+    # the small blind twice in a row, which the rule allows. The rule before this one gave the
+    # same seats, so this guards a case the heads-up adjustment has to leave alone.
+    game, (a, b, c), _ = make_game([100, 100, 100], [], scripted)
+    seats_of_next_hand(game)
+    bust(c)
+    assert seats_of_next_hand(game) == ["B", "A"]
+
+
+def test_going_from_four_to_heads_up_the_big_blind_takes_the_button(scripted):
+    game, (a, b, c, d), _ = make_game([100, 100, 100, 100], [], scripted)
+    assert seats_of_next_hand(game) == ["A", "B", "C", "D"]
+    bust(a)
+    bust(d)
+    assert seats_of_next_hand(game) == ["C", "B"]
+
+
+def test_with_three_or_more_left_the_button_just_moves_on(scripted):
+    game, _, _ = make_game([100, 100, 100], [], scripted)
+    assert [seats_of_next_hand(game) for _ in range(3)] == \
+        [["A", "B", "C"], ["B", "C", "A"], ["C", "A", "B"]]
+
+
+def test_a_match_that_starts_heads_up_keeps_moving_the_button(scripted):
+    game, _, _ = make_game([100, 100], [], scripted)
+    assert [seats_of_next_hand(game) for _ in range(3)] == [["A", "B"], ["B", "A"], ["A", "B"]]
+
+
+def test_calling_with_nothing_to_call_isnt_legal(scripted):
+    game, (a, b, c), _ = make_game([100, 100, 100], [], scripted)
+    game.start_hand()
+    assert game.is_legal(a, *CALL) and not game.is_legal(c, *CALL)
+    # The big blind has nothing to call when everyone just calls, so it's a check.
+    game, (a, b, c), get_action = make_game([100, 100, 100],
+                                            [CALL, CALL, CALL, CHECK] + [CHECK] * 9, scripted,
+                                            THREE_HANDED_DECK)
+    game.play_hand()
+    # C's call was asked again, and C checked.
+    assert [(p.name, action) for p, _, action, _ in game.history][:3] == \
+        [("A", Action.CALL), ("B", Action.CALL), ("C", Action.CHECK)]
+    assert get_action.remaining == []
+
+
 def test_move_button_with_no_one_left_keeps_it_in_place(scripted):
     game, _, _ = make_game([0, 0], [], scripted)
     game._move_button()
     assert game._dealer_index == -1
 
 
-def test_build_pots_gives_folded_overbets_to_the_last_pot(scripted):
-    game, (a, b, c), _ = make_game([100, 100, 100], [], scripted)
-    a.raise_to(10)
-    b.raise_to(10)
-    c.raise_to(40)
-    c.fold()
-    game._seated = [a, b, c]
-    game._pot = 60
-    assert game._build_pots([a, b]) == [(60, [a, b])]
+def test_a_small_blind_folding_to_a_short_all_in_big_blind_gets_back_what_it_couldnt_win():
+    # C is all in for 3 of the big blind of 10, so C can win only 3 from B's small blind of 5.
+    # B folds, and the other 2 come back to B, as chips nobody called, in a pot of its own
+    # after C's. It's the hand's only pot with chips coming back, and the last.
+    a, b, c = Player("A", 100), Player("B", 100), Player("C", 3)
+    events = []
+    game = Game([a, b, c], 5, 10, lambda player, game: (Action.FOLD, 0),
+                rng=random.Random(1), on_event=events.append)
+    assert game.play_hand() == [(6, [c]), (2, [b])]
+    assert (a.chips, b.chips, c.chips) == (100, 97, 6)
+    assert isinstance(events[0], HandStarted)
+    assert events[1:] == [BlindsPosted("B", 5, "C", 3),
+                          ActionTaken("A", Street.PREFLOP, Action.FOLD, 0),
+                          ActionTaken("B", Street.PREFLOP, Action.FOLD, 0),
+                          PotAwarded(6, ("C",), ("C",), 0, (6,)),
+                          PotAwarded(2, ("B",), ("B",), 2, (2,))]
+    assert game.payouts == [Payout(6, (c,), (c,), 0), Payout(2, (b,), (b,), 2)]
+    assert [p.is_uncalled_bet for p in game.payouts] == [False, True]
+    assert [p.is_uncalled_bet for p in events[-2:]] == [False, True]
+
+
+def test_heads_up_the_button_folding_to_a_short_all_in_big_blind_gets_back_the_rest(scripted):
+    # Heads-up the button posts the small blind of 5 and B's big blind is all in for 3.
+    game, (a, b), get_action = make_game([100, 3], [FOLD], scripted)
+    assert game.play_hand() == [(6, [b]), (2, [a])]
+    assert game.payouts == [Payout(6, (b,), (b,), 0), Payout(2, (a,), (a,), 2)]
+    assert (a.chips, b.chips) == (97, 6)
+    assert get_action.remaining == []
+
+
+def test_a_folded_small_blind_and_two_all_ins_each_win_only_what_they_matched(scripted):
+    # Four-handed with the button on A: C's big blind is all in for 3, and D, first to act,
+    # calls all in for 2. A folds, and B folds a small blind of 5 with nobody left to act. The
+    # main pot is 2 from each of B, C and D, which D wins with aces; C wins the side pot of 1
+    # each from B and C; and B gets back the 2 nobody still in could match.
+    deck = "KS QS 2C AS KH QH 7D AH 3D 9C 4S 5D 3H 8C 3S JD"
+    game, (a, b, c, d), get_action = make_game([100, 100, 3, 2], [CALL, FOLD, FOLD], scripted,
+                                               deck)
+    assert game.play_hand() == [(6, [d]), (2, [c]), (2, [b])]
+    assert game.payouts == [Payout(6, (c, d), (d,), 0), Payout(2, (c,), (c,), 0),
+                            Payout(2, (b,), (b,), 2)]
+    assert [p.is_uncalled_bet for p in game.payouts] == [False, False, True]
+    assert (a.chips, b.chips, c.chips, d.chips) == (100, 97, 2, 6)
+    assert get_action.remaining == []
+
+
+def test_folded_chips_over_a_short_all_in_are_won_by_whoever_matched_them(scripted):
+    # Five-handed with the button on A: C's big blind is all in for 3. D calls 10, E raises to
+    # 30, and A, B and D fold. B's 2 and D's 7 over C's 3 were matched by E, so they're in a
+    # side pot E wins, along with E's last 20 coming back, which nobody called. C's aces win
+    # the main pot of 3 from each of B, C, D and E. Nothing goes back to anyone who folded.
+    deck = "KS QS AS JS 2C KH QH AH JH 7D 3D 9C 4S 5D 3H 8C 3S JD"
+    actions = [CALL, raise_to(30), FOLD, FOLD, FOLD]
+    game, (a, b, c, d, e), get_action = make_game([100, 100, 3, 100, 100], actions, scripted,
+                                                  deck)
+    assert game.play_hand() == [(12, [c]), (36, [e])]
+    assert game.payouts == [Payout(12, (c, e), (c,), 0), Payout(36, (e,), (e,), 20)]
+    assert (a.chips, b.chips, c.chips, d.chips, e.chips) == (100, 95, 12, 90, 106)
+    assert get_action.remaining == []
+
+
+def test_only_the_last_pot_ever_has_chips_coming_back():
+    # Fuzz agents with stacks of a few blinds go all in, leave big blinds short, and fold small
+    # blinds to them, so the hands go through side pots, bets nobody called and small blinds
+    # getting chips back. In each hand, at most one pot has chips coming back, and it's the last.
+    returned = []
+    for seed in range(6):
+        agents = [FuzzAgent(random.Random(seed * 10 + seat)) for seat in range(4)]
+        match = Match([(f"P{seat}", agent) for seat, agent in enumerate(agents)], 12, 2, 5,
+                      rng=random.Random(seed))
+
+        def on_hand(number, pots):
+            payouts = match.game.payouts
+            backs = [index for index, payout in enumerate(payouts) if payout.uncalled]
+            assert backs in ([], [len(payouts) - 1])
+            returned.extend(payout for payout in payouts if payout.uncalled
+                            and payout.winners[0].folded)
+
+        match.run(on_hand=on_hand)
+    # Some of the chips that came back were a folded small blind's.
+    assert returned and all(payout.is_uncalled_bet for payout in returned)
 
 
 def test_build_pots_skips_empty_levels(scripted):
@@ -217,7 +371,7 @@ def test_build_pots_skips_empty_levels(scripted):
     b.raise_to(10)
     game._seated = [a, b]
     game._pot = 10
-    assert game._build_pots([a, b]) == [(10, [b])]
+    assert game._build_pots([a, b]) == [(10, [b], 10)]
 
 
 def test_shuffle_deck_shuffles_the_game_deck(scripted):
@@ -295,8 +449,8 @@ def test_payouts_are_a_copy(scripted):
 
 
 def test_uncalled_bet_is_never_negative(scripted):
-    # As in test_build_pots_gives_folded_overbets_to_the_last_pot, C folded with more in than
-    # either player left, so nobody still in has a bet that went unmatched.
+    # C folded with more in than either player left, so nobody still in has a bet that went
+    # unmatched. Instead C gets back the 30 nobody still in could match.
     game, (a, b, c), _ = make_game([100, 100, 100], [], scripted)
     a.raise_to(10)
     b.raise_to(10)
@@ -304,3 +458,4 @@ def test_uncalled_bet_is_never_negative(scripted):
     c.fold()
     game._seated = [a, b, c]
     assert game._uncalled_bet([a, b]) == 0
+    assert game._build_pots([a, b]) == [(30, [a, b], 0), (30, [c], 30)]

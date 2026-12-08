@@ -25,14 +25,23 @@ class Payout:
     """One pot paid out at the end of a hand, with more detail than the (amount, winners) pairs
     play_hand returns.
 
-    eligible is everyone still in the hand who put in enough to win this pot, and winners is
-    the ones who did. Both run from the first player left of the button, and when the pot splits
-    unevenly, the first winner gets the odd chips.
+    For a pot that's won, eligible is everyone still in the hand who put in enough to win it,
+    and winners is the ones who did. Both run from the first player left of the button, and
+    when the pot splits unevenly, the first winner gets the odd chips. A pot with chips coming
+    back (see uncalled) is the exception: the player they go back to is its only eligible
+    player and its only winner, even if they folded and have no cards to show.
 
     uncalled is how many of the pot's chips are its winner's own bet that nobody else matched,
-    which go back to them rather than being won: whatever the top bettor put in above everyone
-    else's total for the hand, folded players included. Only the last pot can have any. It can
-    also hold chips the bettor won, so is_uncalled_bet is False there.
+    which go back to them rather than being won. Only the last pot can have any. There are two
+    ways to get some:
+
+    - The top bettor still in put in more than anyone else did this hand, folded players
+      included. The pot that holds the top of their bet comes back to them with uncalled set to
+      the difference. It can also hold chips the bettor won, so is_uncalled_bet is False there.
+    - A folded player put in more than anyone still in, which only a small blind folding to a
+      big blind all in for less can do. An all-in player wins at most what they put in from each
+      other player, so nobody left could win the rest: it comes back to the folded player in a
+      pot of its own after the others, with them as its only eligible player and winner.
 
     A pot with only one eligible player isn't necessarily uncalled. If a player matched the bet
     and then folded, their chips were won. Use is_uncalled_bet, not len(eligible), to tell a
@@ -65,7 +74,8 @@ class SeatStart:
 class HandStarted:
     """The cards are dealt, and the blinds are about to be reported by BlindsPosted. hand counts
     from 1. seats is everyone dealt in, starting from the button. With two players, the button
-    is also the small blind."""
+    is also the small blind, and once a match is down to two, the last hand's big blind takes
+    the button, so nobody posts the big blind twice in a row."""
     hand: int
     button: str
     small_blind: str
@@ -160,6 +170,8 @@ class Game:
         self._payouts: list[Payout] = []
         self._on_event = on_event
         self._hands_started = 0
+        # Who posted the big blind last hand, for moving the button heads-up.
+        self._last_big_blind: Player | None = None
 
     @property
     def community_cards(self):
@@ -258,6 +270,15 @@ class Game:
                                     big.committed_this_hand))
 
     def _move_button(self):
+        live = [p for p in self._players if p.chips > 0]
+        # Heads-up, the button posts the small blind. The Poker TDA rule "Button in Heads-up"
+        # (Rule 36-C in the 2026 rules, 34 in 2017) says that "starting heads-up play, the button
+        # may need to be adjusted to ensure no player has the big blind twice in a row". So with
+        # two players left, last hand's big blind takes the button when they're still in. In the
+        # heads-up hands after that, that's just the button moving on to the other player.
+        if len(live) == 2 and self._last_big_blind in live:
+            self._dealer_index = self._players.index(self._last_big_blind)
+            return
         count = len(self._players)
         for step in range(1, count + 1):
             index = (self._dealer_index + step) % count
@@ -273,8 +294,9 @@ class Game:
 
     def _post_blinds(self):
         small_blind_index = self._small_blind_index()
+        self._last_big_blind = self._seated[small_blind_index + 1]
         self._pot += self._seated[small_blind_index].post_blind(self._small_blind)
-        self._pot += self._seated[small_blind_index + 1].post_blind(self._big_blind)
+        self._pot += self._last_big_blind.post_blind(self._big_blind)
         self._current_bet = self._big_blind
         self._min_raise = self._big_blind
 
@@ -308,6 +330,9 @@ class Game:
     def is_legal(self, player: Player, action: Action, amount: int):
         if action == Action.CHECK:
             return player.committed_this_round == self._current_bet
+        if action == Action.CALL:
+            # With nothing to call, it's a check, as LegalActions has it.
+            return player.committed_this_round < self._current_bet
         if action == Action.RAISE:
             # Once everyone else is all-in or folded, nobody could call a raise.
             if not any(self._can_act(p) for p in self._seated if p is not player):
@@ -344,6 +369,8 @@ class Game:
         return raised
 
     def _build_pots(self, in_hand: list[Player]):
+        """The pots the hand pays, as (amount, eligible, uncalled), as Payout describes them.
+        in_hand is the players still in, from the first left of the button."""
         pots = []
         previous = 0
         for level in sorted({p.committed_this_hand for p in in_hand}):
@@ -351,12 +378,17 @@ class Game:
                          for p in self._seated)
             eligible = [p for p in in_hand if p.committed_this_hand >= level]
             if amount > 0:
-                pots.append((amount, eligible))
+                pots.append((amount, eligible, 0))
             previous = level
-        # Chips folded players put in above every remaining player's total go to the last pot.
-        leftover = self._pot - sum(amount for amount, _ in pots)
-        last_amount, last_eligible = pots[-1]
-        pots[-1] = (last_amount + leftover, last_eligible)
+        # The uncalled chips sit at the top of the biggest bet, so in the last pot.
+        amount, eligible, _ = pots[-1]
+        pots[-1] = (amount, eligible, self._uncalled_bet(in_hand))
+        # Chips a folded player put in past everyone still in go back to them, since an all-in
+        # player only wins what they put in from each other player. Then they're never won.
+        top = max(p.committed_this_hand for p in in_hand)
+        left_of_button = self._seated[1:] + self._seated[:1]
+        pots += [(p.committed_this_hand - top, [p], p.committed_this_hand - top)
+                 for p in left_of_button if p.committed_this_hand > top]
         return pots
 
     def _award_pot(self):
@@ -370,9 +402,7 @@ class Game:
                                               for p in self._seated if not p.folded)))
 
         results = []
-        pots = self._build_pots(in_hand)
-        uncalled = self._uncalled_bet(in_hand)
-        for index, (amount, eligible) in enumerate(pots):
+        for amount, eligible, uncalled in self._build_pots(in_hand):
             winners = eligible
             if len(eligible) > 1:
                 best = max(scores[p] for p in eligible)
@@ -382,9 +412,7 @@ class Game:
                 player.collect(share)
             winners[0].collect(remainder)
             results.append((amount, winners))
-            # The uncalled chips sit at the top of the biggest bet, so in the last pot.
-            payout = Payout(amount, tuple(eligible), tuple(winners),
-                            uncalled if index == len(pots) - 1 else 0)
+            payout = Payout(amount, tuple(eligible), tuple(winners), uncalled)
             self._payouts.append(payout)
             if self._on_event is not None:
                 shares = (share + remainder,) + (share,) * (len(winners) - 1)
@@ -394,7 +422,8 @@ class Game:
         return results
 
     def _uncalled_bet(self, in_hand: list[Player]):
-        """How far the biggest bet still in the hand went past what anyone else put in."""
+        """How far the biggest bet still in the hand went past what anyone else put in. None of
+        it when a folded player put in more."""
         top = max(in_hand, key=lambda p: p.committed_this_hand)
         others = max(p.committed_this_hand for p in self._seated if p is not top)
         return max(0, top.committed_this_hand - others)

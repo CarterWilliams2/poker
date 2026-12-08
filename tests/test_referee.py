@@ -4,10 +4,11 @@ import pytest
 from agents import AGENTS
 from conftest import cards
 from fuzz_agent import FuzzAgent
-from game import (Action, ActionTaken, BlindsPosted, HandStarted, PotAwarded, Showdown, ShownHand,
-                  Street, StreetDealt)
+from game import (Action, ActionTaken, BlindsPosted, Game, HandStarted, PotAwarded, Showdown,
+                  ShownHand, Street, StreetDealt)
 from hand_history import HandHistoryWriter
 from match import Match, MatchOver, PlayerBusted
+from player import Player
 from referee import SPOTS, Audited, HistoryCheck, Referee, RuleBroken
 from simulation import Simulation
 
@@ -27,7 +28,7 @@ class Tape(list):
         self.append(("event", event))
 
 
-def record(seed=1, games=12, chips=30):
+def record(seed=2, games=12, chips=30):
     """Plays seeded tournaments between fuzz, random and calling bots, eight-handed with blinds
     of 2 and 5, and returns the tape of their history and events."""
     tape = Tape()
@@ -40,8 +41,9 @@ def record(seed=1, games=12, chips=30):
     return list(tape)
 
 
-# Seed 1 was picked so the tape goes through every spot in SPOTS, which
-# test_a_whole_tape_passes_and_goes_through_every_spot checks.
+# Seed 2 was picked so the tape goes through every spot in SPOTS, which
+# test_a_whole_tape_passes_and_goes_through_every_spot checks. Seed 1 never has a small blind
+# fold to a big blind all in for less.
 TAPE = record()
 
 
@@ -407,6 +409,122 @@ def test_a_wrong_bust_or_match_result_is_caught(wanted, change, message):
         feed(TAPE, first(wanted), change)
 
 
+def test_going_heads_up_without_giving_the_button_to_the_big_blind_is_caught():
+    # The first time the tape goes heads-up with last hand's big blind not next for the button.
+    index = where_seen("buttons moved for heads-up")
+    started = TAPE[index][1]
+    assert isinstance(started, HandStarted) and len(started.seats) == 2
+    # Moving the button on as usual instead has the big blind post again.
+    with pytest.raises(RuleBroken, match="dealt in .* but everyone with chips from the next "
+                                         f"button, {started.button}, is"):
+        feed(TAPE, index, replaced_with(lambda referee, item: dataclasses.replace(
+            item, seats=item.seats[::-1], button=item.seats[1].name,
+            small_blind=item.seats[1].name, big_blind=item.seats[0].name)))
+
+
+def test_a_heads_up_button_that_doesnt_go_back_and_forth_is_caught():
+    later = first(event(HandStarted, lambda referee, item: len(item.seats) == 2
+                        and len(referee._seats) == 2))
+    with pytest.raises(RuleBroken, match="dealt in"):
+        feed(TAPE, later, replaced_with(lambda referee, item: dataclasses.replace(
+            item, seats=item.seats[::-1], button=item.seats[1].name,
+            small_blind=item.seats[1].name, big_blind=item.seats[0].name)))
+
+
+def returning(referee, item):
+    """The pot paying back a folded small blind's chips over a short all-in big blind."""
+    return item.uncalled and item.winners[0] in referee._folded
+
+
+def test_a_folded_small_blind_gets_back_what_a_short_big_blind_couldnt_win():
+    index = first(event(PotAwarded, returning))
+    refund = TAPE[index][1]
+    # It comes back in the hand's last pot, after the big blind's.
+    assert refund.is_uncalled_bet and not isinstance(next_event(index), PotAwarded)
+    won = max(at for at in range(index) if isinstance(TAPE[at][1], PotAwarded))
+    assert TAPE[won][1].uncalled == 0
+    # Giving those chips to the big blind instead, as the old rule had it, is caught.
+    with pytest.raises(RuleBroken, match="paid a pot of"):
+        feed(TAPE, won, lambda referee, item: [("event", dataclasses.replace(
+            item, amount=item.amount + refund.amount,
+            shares=(item.shares[0] + refund.amount,) + item.shares[1:]))])
+    with pytest.raises(RuleBroken, match="a hand started before the last one was paid|"
+                                         "was reported busted, not"):
+        feed(TAPE, index, dropped)
+
+
+def paid_back_to(name, amount):
+    """Swaps a pot for one paying amount back to name, as if it were their own bet."""
+    return lambda referee, item: [("event", dataclasses.replace(
+        item, amount=amount, eligible=(name,), winners=(name,), uncalled=amount,
+        shares=(amount,)))]
+
+
+def test_chips_only_come_back_to_a_folded_small_blind_before_any_raise():
+    # The referee checks every pot paying chips back to a folded player against why that can
+    # happen at all, before comparing it with the pots it works out itself.
+    index = first(event(PotAwarded, returning))
+    refund = TAPE[index][1]
+    small_blind = refund.winners[0]
+
+    # The tape's only refund is heads-up, so this pays a pot back to some other player who
+    # folded, in a hand where one did.
+    def folded_besides_the_small_blind(referee):
+        return sorted(name for name in referee._folded if name != referee._blinds[0])
+
+    other = first(event(PotAwarded, lambda referee, item: folded_besides_the_small_blind(referee)))
+    with pytest.raises(RuleBroken, match=r"came back to .*, who folded, but only the small "
+                                         r"blind, .*, can fold with more in than everyone"):
+        feed(TAPE, other, lambda referee, item: paid_back_to(
+            folded_besides_the_small_blind(referee)[0], item.amount)(referee, item))
+    with pytest.raises(RuleBroken, match=rf"{refund.amount + 1} came back to {small_blind}, "
+                                         rf"who folded, {refund.amount + 1} of it uncalled, but "
+                                         r"the most anyone put in was \d+ and the next most \d+"):
+        feed(TAPE, index, paid_back_to(small_blind, refund.amount + 1))
+
+    # A hand where the small blind folded and the only raises came on the flop or later, so
+    # the whole hand has to be looked at.
+    def raised_after_preflop(referee, item):
+        raises = [record for record in referee._records if record.action == Action.RAISE]
+        return (referee._blinds[0] in referee._folded and raises
+                and all(record.street != Street.PREFLOP for record in raises))
+
+    raised = first(event(PotAwarded, raised_after_preflop))
+    with pytest.raises(RuleBroken, match="who folded, but there was a raise, so someone still "
+                                         "in put in more"):
+        feed(TAPE, raised, lambda referee, item: paid_back_to(referee._blinds[0], item.amount)(
+            referee, item))
+
+
+def test_a_folded_small_blind_three_handed_gets_back_the_most_put_in_less_the_next_most():
+    # The tape's only refund is heads-up, where the next most anyone put in is also the least,
+    # and nobody else folded. Here the button folds having put in nothing, and the small
+    # blind's 5 is measured from the big blind's 3.
+    referee = Referee(5, 10)
+    players = [Player("A", 100), Player("B", 100), Player("C", 3)]
+    Game(players, 5, 10, lambda player, game: (Action.FOLD, 0), rng=random.Random(1),
+         on_event=referee).play_hand()
+    assert referee.seen["folded chips returned"] == 1
+    assert [(pot.amount, pot.winners, pot.uncalled) for pot in referee.last_pots] == \
+        [(6, ("C",), 0), (2, ("B",), 2)]
+
+
+def test_only_the_last_pot_can_have_chips_coming_back():
+    # Two folded players with more in than anyone still in would both get chips back, which
+    # can't happen in a real hand: only a small blind folds with more in than a short big blind.
+    referee = Referee(5, 10)
+    referee._seats = ["A", "B", "C", "D"]
+    referee._folded = {"A", "B"}
+    referee._put_in = {"A": 9, "B": 5, "C": 3, "D": 3}
+    with pytest.raises(RuleBroken, match=r"chips came back from pots \[2, 3\] of 3, but only "
+                                         "the last pot can have any"):
+        referee._expect_pots(showdown=True)
+    referee._folded = {"B"}
+    referee._put_in = {"A": 3, "B": 5, "C": 3, "D": 3}
+    referee._expect_pots(showdown=True)
+    assert referee._pots == [(12, ("C", "D", "A"), 0), (2, ("B",), 2)]
+
+
 def test_a_bust_never_reported_is_caught():
     # A player busted part way through a match, so another hand followed.
     busted = next(at for at, (kind, item) in enumerate(TAPE)
@@ -461,7 +579,8 @@ def test_finishing_part_way_through_is_caught():
 
 
 def audited_match(referee, agents, chips=30, blinds=(1, 2), seed=4):
-    seats = [(f"P{seat}", Audited(agent, referee)) for seat, agent in enumerate(agents, start=1)]
+    names = [f"P{seat}" for seat in range(1, len(agents) + 1)]
+    seats = [(name, Audited(agent, referee, name)) for name, agent in zip(names, agents)]
     return Match(seats, chips, *blinds, rng=random.Random(seed), on_event=referee)
 
 
@@ -472,7 +591,8 @@ def test_every_view_an_agent_gets_is_checked():
     def liar(view):
         legal = view.legal
         for field, wrong in [
-                ("name", "nobody"), ("chips", view.chips + 1), ("pot", view.pot + 1),
+                ("seat", None), ("name", "nobody"), ("chips", view.chips + 1),
+                ("pot", view.pot + 1),
                 ("hand", view.hand[::-1]), ("history", view.history[:-1] + (None,)),
                 ("seats", view.seats[::-1]), ("street", Street.SHOWDOWN),
                 ("legal", dataclasses.replace(legal, to_call=legal.to_call + 1)),
@@ -480,9 +600,13 @@ def test_every_view_an_agent_gets_is_checked():
                 ("legal", dataclasses.replace(legal, max_raise_to=None)
                  if legal.can_raise else dataclasses.replace(legal, min_raise_to=1,
                                                              max_raise_to=view.chips))]:
-            with pytest.raises(RuleBroken, match="was asked to act" if field == "name"
-                               else f"shown the wrong {field}"):
-                referee.check_view(dataclasses.replace(view, **{field: wrong}))
+            if field == "seat":
+                with pytest.raises(RuleBroken, match=f"P2's agent was asked to act for P1"):
+                    referee.check_view(view, "P2")
+            else:
+                with pytest.raises(RuleBroken, match="was asked to act" if field == "name"
+                                   else f"shown the wrong {field}"):
+                    referee.check_view(dataclasses.replace(view, **{field: wrong}))
             caught.append(field)
         return (Action.CALL, 0) if legal.can_call else (Action.CHECK, 0)
 
@@ -492,7 +616,7 @@ def test_every_view_an_agent_gets_is_checked():
     match.run(max_hands=10)
     referee.finish()
     # Every lie was caught at every decision.
-    assert len(caught) >= 10 * 10 and len(caught) % 10 == 0
+    assert len(caught) >= 10 * 11 and len(caught) % 11 == 0
 
 
 def test_a_games_payouts_are_checked_against_the_pots_paid():
@@ -560,6 +684,7 @@ class Told(Learner):
         super().hand_over(result)
         board = result.community_cards
         for field, wrong in [
+                ("seat", None),
                 ("name", "nobody"), ("community_cards", board[:-1] if board else cards("2C")),
                 ("seats", result.seats[::-1]),
                 ("seats", (dataclasses.replace(result.seats[0],
@@ -568,9 +693,14 @@ class Told(Learner):
                 ("history", result.history + (None,)), ("pots", result.pots[:-1]),
                 ("shown", {} if result.shown else {result.name: ()}),
                 ("won", {**result.won, result.name: result.won[result.name] + 1})]:
-            with pytest.raises(RuleBroken, match="a hand that isn't over" if field == "name"
-                               else f"was told the wrong {field}"):
-                self._referee.check_hand_over(dataclasses.replace(result, **{field: wrong}))
+            if field == "seat":
+                with pytest.raises(RuleBroken, match=f"P2's agent was told how the hand went "
+                                                     f"for {result.name}"):
+                    self._referee.check_hand_over(result, "P2")
+            else:
+                with pytest.raises(RuleBroken, match="a hand that isn't over" if field == "name"
+                                   else f"was told the wrong {field}"):
+                    self._referee.check_hand_over(dataclasses.replace(result, **{field: wrong}))
             self.caught.append(field)
 
 
@@ -586,6 +716,33 @@ def test_what_everyone_is_told_after_each_hand_is_checked():
     # Every wrong field was caught after every hand.
     assert told.caught.count("won") == told.caught.count("shown") == hands
     assert told.caught.count("seats") == 2 * hands
+    assert told.caught.count("seat") == hands
     # Including hands with a showdown, and hands someone won without one.
     assert {bool(result.shown) for result in told.results} == {True, False}
     assert told.caught.count("too soon") >= 10
+
+
+def test_an_agent_asked_or_told_about_another_seat_is_caught():
+    # P1's audited agent sits at P2 and the other way round, as a Match that mixed up its
+    # agents would have them.
+    referee = Referee(1, 2)
+    agents = [FuzzAgent(random.Random(1)), FuzzAgent(random.Random(2))]
+    seats = [("P1", Audited(agents[0], referee, "P2")), ("P2", Audited(agents[1], referee, "P1"))]
+    match = Match(seats, 30, 1, 2, rng=random.Random(4), on_event=referee)
+    with pytest.raises(RuleBroken, match="P2's agent was asked to act for P1"):
+        match.play_hand()
+
+    class Folding:
+        def __call__(self, view):
+            return FOLD
+
+        def hand_over(self, result):
+            pass
+
+    # Heads-up, P1 has the button and folds straight away, so the agent playing P2 under P1's
+    # name is never asked anything. It's caught when it's told how the hand went.
+    referee = Referee(1, 2)
+    seats = [("P1", Audited(Folding(), referee, "P1")), ("P2", Audited(Folding(), referee, "P1"))]
+    match = Match(seats, 30, 1, 2, rng=random.Random(4), on_event=referee)
+    with pytest.raises(RuleBroken, match="P1's agent was told how the hand went for P2"):
+        match.play_hand()
