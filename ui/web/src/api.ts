@@ -1,4 +1,4 @@
-import type { Message } from './protocol.ts'
+import type { Message, PlaySettings } from './protocol.ts'
 
 // A player's two cards, the name of the best hand they make with the board, like "Full House",
 // and whether it wins. When hands tie for the best, they all win.
@@ -10,6 +10,18 @@ export type Deal = { hands: Hand[]; board: string[] }
 // named and the winner marked.
 export async function fetchDeal(): Promise<Deal> {
   const response = await fetch('/api/deal')
+  if (!response.ok) {
+    throw new Error(`The server answered ${response.status}`)
+  }
+  return response.json()
+}
+
+// A bot the server can seat, by the name a start message uses for it, with what it does.
+export type Bot = { name: string; description: string }
+
+// Asks the server for the engine's bots, in the order to offer them.
+export async function fetchBots(): Promise<Bot[]> {
+  const response = await fetch('/api/bots')
   if (!response.ok) {
     throw new Error(`The server answered ${response.status}`)
   }
@@ -28,11 +40,12 @@ export type Connection = {
 // happens once the server has nothing more to say.
 function connect(
   path: string,
+  start: object,
   onMessage: (message: Message) => void,
   onClose: () => void,
 ): Connection {
   const socket = new WebSocket(`ws://${location.host}${path}`)
-  socket.onopen = () => socket.send(JSON.stringify({ type: 'start' }))
+  socket.onopen = () => socket.send(JSON.stringify({ type: 'start', ...start }))
   socket.onmessage = (event) => onMessage(JSON.parse(event.data))
   socket.onclose = onClose
   return {
@@ -51,10 +64,11 @@ function connect(
 
 // Asks the server to play a match between bots.
 export function watchMatch(onMessage: (message: Message) => void, onClose: () => void) {
-  return connect('/ws/watch', onMessage, onClose)
+  return connect('/ws/watch', {}, onMessage, onClose)
 }
 
-// Asks the server for a game against bots, with you in the first seat.
-export function playGame(onMessage: (message: Message) => void, onClose: () => void) {
-  return connect('/ws/play', onMessage, onClose)
+// Opens a game against bots, chosen by settings, when the function it returns is called.
+export function playGame(settings: PlaySettings) {
+  return (onMessage: (message: Message) => void, onClose: () => void) =>
+    connect('/ws/play', settings, onMessage, onClose)
 }

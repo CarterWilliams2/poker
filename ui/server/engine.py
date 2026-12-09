@@ -6,6 +6,7 @@ from pathlib import Path
 # isn't on the import path when the server runs from ui/.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from agents import BOTS
 from card import Card
 from deck import Deck
 from game import Action, PotAwarded, Showdown
@@ -15,5 +16,5 @@ from simulate import AGENTS
 from table_view import TableView
 
 # Everything the UI uses from the engine. Only public names, never ones starting with _.
-__all__ = ["AGENTS", "Action", "Card", "Deck", "MAX_PLAYERS", "MIN_PLAYERS", "Match", "PotAwarded",
-           "Showdown", "TableView", "best_five", "evaluate", "hand_name"]
+__all__ = ["AGENTS", "Action", "BOTS", "Card", "Deck", "MAX_PLAYERS", "MIN_PLAYERS", "Match",
+           "PotAwarded", "Showdown", "TableView", "best_five", "evaluate", "hand_name"]

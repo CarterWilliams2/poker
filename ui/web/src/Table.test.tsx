@@ -313,6 +313,15 @@ test('a full board leaves no empty places', () => {
   expect(board.children).toHaveLength(5)
 })
 
+// Which way a player's seat sits from the middle of the table: [0, 1] is at the bottom.
+function direction(name: string) {
+  const { style } = seatOf(name)
+  // Adding 0 turns the -0 that rounding can give into a plain 0.
+  return [style.getPropertyValue('--across'), style.getPropertyValue('--down')].map(
+    (value) => Math.round(Number(value)) + 0,
+  )
+}
+
 test('puts each player in their own place around the table', () => {
   render(
     <Table
@@ -321,17 +330,24 @@ test('puts each player in their own place around the table', () => {
       })}
     />,
   )
-  const direction = (name: string) => {
-    const { style } = seatOf(name)
-    // Adding 0 turns the -0 that rounding can give into a plain 0.
-    return [style.getPropertyValue('--across'), style.getPropertyValue('--down')].map(
-      (value) => Math.round(Number(value)) + 0,
-    )
-  }
   expect(direction('Tuned 1')).toEqual([0, 1])
   expect(direction('Random 2')).toEqual([-1, 0])
   expect(direction('Tight 3')).toEqual([0, -1])
   expect(direction('Calling 4')).toEqual([1, 0])
+})
+
+test('you sit at the bottom in whichever seat, and the others go round from you in seat order', () => {
+  render(
+    <Table
+      table={table({
+        seats: [seat('Tuned 1'), seat('Random 2'), seat('You'), seat('Calling 4')],
+      })}
+    />,
+  )
+  expect(direction('You')).toEqual([0, 1])
+  expect(direction('Calling 4')).toEqual([-1, 0])
+  expect(direction('Tuned 1')).toEqual([0, -1])
+  expect(direction('Random 2')).toEqual([1, 0])
 })
 
 // These two draw the table over 100 times, which can take a while on a busy computer.

@@ -3,7 +3,8 @@ import type { Connection } from './api.ts'
 import { usePlayback } from './Playback.tsx'
 import type { Message, TableMessage } from './protocol.ts'
 
-const NO_SERVER = (
+// What to say when the server can't be reached.
+export const NO_SERVER = (
   <>
     Couldn't reach the poker server. Is <code>python ui/play.py</code> running? Reload this page to
     try again.

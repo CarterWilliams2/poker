@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react'
 import Card, { CardBack, type CardLook } from './Card.tsx'
 import type { Bubbles, Payout } from './events.ts'
-import type { SeatState, TableState } from './protocol.ts'
+import { YOU, type SeatState, type TableState } from './protocol.ts'
 import { seatDirection } from './seats.ts'
 
 const BOARD_SIZE = 5
@@ -32,6 +32,11 @@ export default function Table({
   // While a pot won at a showdown is paid, the cards that won it stand out and the rest don't.
   const lookOf = (card: string): CardLook | undefined =>
     payout?.best.length ? (payout.best.includes(card) ? 'best' : 'dim') : undefined
+  // You sit at the bottom, whichever seat you chose, and otherwise the first seat does. The rest go
+  // round from there in seat order.
+  const count = table.seats.length
+  const yours = table.seats.findIndex((seat) => seat.name === YOU)
+  const bottom = yours === -1 ? 0 : yours
   return (
     <section
       className="poker-table"
@@ -57,7 +62,7 @@ export default function Table({
           <Seat
             key={seat.name}
             seat={seat}
-            direction={seatDirection(index, table.seats.length)}
+            direction={seatDirection((index - bottom + count) % count, count)}
             hasButton={seat.name === table.button}
             bubble={bubbles[seat.name]}
             // From the showdown on, a bubble names the hand a player showed.

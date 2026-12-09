@@ -21,8 +21,8 @@ The server sends each message as soon as it happens, so a whole match can arrive
 | Field | Default | Meaning |
 |---|---|---|
 | `bots` | One of each, up to 8 | The bot in each seat, 2 to 8 of them, by their names in the engine's `simulate.AGENTS`. |
-| `chips` | 100 | Each player's starting stack. |
-| `small_blind`, `big_blind` | 1, 2 | The blinds, at least 1 each, and the small blind can't be more than the big blind. |
+| `chips` | 100 | Each player's starting stack, at most 1,000,000,000, so that every chip at a full table adds up exactly in JavaScript. |
+| `small_blind`, `big_blind` | 1, 2 | The blinds, from 1 to 1,000,000,000 each, and the small blind can't be more than the big blind. |
 | `seed` | Picked by the server | The same `start` with the same `seed` gets exactly the same messages. |
 | `max_hands` | 1000 | Ends the match after this many hands, in case nobody has all the chips by then. |
 
@@ -78,7 +78,7 @@ Each of these also has a `table`.
 | `hand_start` | | The cards are dealt and the blinds are in. |
 | `action` | `name`, `action`, `amount` | A player decided. `action` is `fold`, `check`, `call` or `raise`. `amount` is their total bet this round after a call or raise, and 0 for a check or fold. |
 | `street` | `street`, `cards` | A betting round ended and a new `street` was dealt, `flop`, `turn` or `river`. `cards` are the new ones. Bets in `table` are cleared into the pot. |
-| `returned` | `name`, `amount` | The betting is over, and the player named put in chips that nobody else could win, so nobody called them. Usually that's the top of the biggest bet, past everything anyone else put in this hand. But the player can have folded: when the big blind is all-in for less than the small blind and the small blind folds, the big blind can only win as much from them as the big blind put in, so the rest goes back to the small blind. Those chips go back to the player named: `table` shows them move from their `bet` and the `pot` to their `chips`. They weren't won, so they're never part of a `pot`. |
+| `returned` | `name`, `amount` | The betting is over, and the player named put in chips that nobody else could win, so nobody called them. Usually that's the top of the biggest bet, past everything anyone else put in this hand. But the player can have folded: when the big blind is all-in for less than the small blind and everyone folds to them, the big blind can only win as much from the small blind as the big blind put in, so the rest goes back to the small blind. When somebody else stays in, they can win the small blind's chips up to as many as they put in themselves, so the small blind usually gets none back. Those chips go back to the player named: `table` shows them move from their `bet` and the `pot` to their `chips`. They weren't won, so they're never part of a `pot`. |
 | `showdown` | `hands` | Two or more players are left after the river. `hands` lists each one, from the button, as `{"name": "Tuned 1", "cards": ["10H", "QD"], "hand": "Two Pair", "best": ["10H", "QD", "QS", "10C", "9D"]}`. `hand` names their hand, and `best` is the five cards that make it, from their own `cards` and the `board`, their own first. When one of their cards plays as well as one on the board, `best` has theirs. |
 | `pot` | `amount`, `winners`, `shares` | A pot was won by the players named in `winners`, and each got the chips at the same place in `shares`, which add up to `amount`. `table` shows them move from `pot` to their `chips`. |
 | `busted` | `name`, `place` | A player ran out of chips and finished in `place`. |
@@ -97,7 +97,7 @@ The engine decides all of this: who shows down, the hands, the pots, who wins ea
 
 ## Playing against bots: `/ws/play`
 
-You sit at a table with bots, in the first seat, called `You`, and the server asks for your move whenever it's your turn.
+You sit at a table with bots, in the seat you choose, called `You`, and the server asks for your move whenever it's your turn.
 
 1. The browser opens the socket and sends `start`.
 2. The server sends the same messages as watching, from `match_start` to `match_over`, and a `your_turn` whenever it needs your move. It waits for an `act` before going on.
@@ -106,12 +106,13 @@ You sit at a table with bots, in the first seat, called `You`, and the server as
 ### `start`
 
 ```json
-{"type": "start", "opponents": ["tuned", "calling", "random"], "chips": 100, "small_blind": 1, "big_blind": 2, "seed": 7}
+{"type": "start", "opponents": ["tuned", "calling", "random"], "seat": 2, "chips": 100, "small_blind": 1, "big_blind": 2, "seed": 7}
 ```
 
 | Field | Default | Meaning |
 |---|---|---|
-| `opponents` | `["tuned", "calling", "random"]` | The bot in each seat after yours, 1 to 7 of them, by their names in the engine's `simulate.AGENTS`. They're named after the bot and their seat, so the defaults are `Tuned 2`, `Calling 3` and `Random 4`. |
+| `opponents` | `["tuned", "calling", "random"]` | The bots, 1 to 7 of them, by their names in the engine's `simulate.AGENTS`, which `GET /api/bots` lists with what each one does. They sit in the seats other than yours, in this order. They're named after the bot and their seat, so the defaults are `Tuned 2`, `Calling 3` and `Random 4`, and with `"seat": 2` they're `Tuned 1`, `Calling 3` and `Random 4`. |
+| `seat` | 1 | Your seat, counting round the table from seat 1, which has the button in the first hand. It can be any seat from 1 to one more than the number of `opponents`. The `table`'s `seats` are in this order, so you're at that place in them. Whichever seat you take, the same `seed` shuffles the deck the same way. |
 | `chips`, `small_blind`, `big_blind`, `seed` | 100, 1, 2, picked by the server | The same as for watching. The same `seed` and the same moves get exactly the same messages. |
 
 Only `type` is required, and anything else gets an `error`, the same as for watching.

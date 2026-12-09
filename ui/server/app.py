@@ -7,7 +7,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.websockets import WebSocketDisconnected
 from server.cards import card_text
-from server.engine import Card, Deck, evaluate, hand_name
+from server.engine import BOTS, Card, Deck, evaluate, hand_name
 from server.human import HumanAgent, PlayerLeft, PlayGame, PlaySettings
 from server.watch import WatchSettings, parse, play_match
 
@@ -109,6 +109,12 @@ def create_app(web_dist: Path = WEB_DIST):
         hands = [[deck.get_a_card(), deck.get_a_card()] for _ in range(2)]
         board = [deck.get_a_card() for _ in range(5)]
         return {"hands": showdown(hands, board), "board": [card_text(card) for card in board]}
+
+    @app.get("/api/bots")
+    def bots():
+        """The engine's bots, in the order to offer them, each with the name a start message uses
+        for it and what it does."""
+        return [{"name": name, "description": bot.description} for name, bot in BOTS.items()]
 
     @app.websocket("/ws/watch")
     async def watch(socket: WebSocket):
