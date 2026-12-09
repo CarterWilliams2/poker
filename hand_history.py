@@ -12,8 +12,12 @@ sample them, and a replay can load one hand, without rebuilding state from earli
 level facts get lines of their own. Every line has:
 
 - "type": "match", "hand", "busted" or "match_over".
-- "format": the format version, FORMAT below. A reader should refuse a version it doesn't know.
-  Adding keys keeps the version; changing or removing any bumps it.
+- "format": the format version, 1 or 2 (FORMATS below). A reader should refuse a version it
+  doesn't know. Adding keys keeps the version; changing or removing any bumps it. Format 2 adds
+  antes and blind levels, and since antes change how a stack adds up, it's a new version: a
+  match with a blind schedule that has more than one level or any ante is written in format 2,
+  every line of it. A match with fixed blinds and no ante is written in format 1, byte for
+  byte as before format 2 existed, so readers of format 1 can still read it.
 - "match": which match the line belongs to, counting from 1 for each HandHistoryWriter. Use
   one writer per file: lines from two writers in one file would repeat match numbers, so a
   reader would merge unrelated games.
@@ -26,17 +30,24 @@ name in a match is different.
 A "match" line comes first, before any of its hands:
     players         names in seating order, the first one starting on the button
     starting_chips  every player's stack before hand 1
-    small_blind, big_blind  the blind sizes, which a short stack may post less than
+    small_blind, big_blind  the blind sizes, which a short stack may post less than. In
+                    format 2, the first level's.
     max_hands       the most hands the match will play, or null for no limit
     info            anything else the caller recorded, such as {"deal": 3}, or {}
+In format 2 it also has:
+    levels          the blind schedule's levels in order, as {"small_blind", "big_blind",
+                    "ante", "big_blind_ante"}, like blinds.BlindLevel
+    hands_per_level how many hands each level lasts, the last one lasting the rest of the
+                    match, or null when there's one level
 
 A "hand" line is one whole hand, written once its last pot is paid:
     hand        the hand number in the match, from 1
-    small_blind, big_blind  the blind sizes again, so the line stands alone
+    small_blind, big_blind  the blind sizes again, so the line stands alone. In format 2,
+                the sizes at this hand's level.
     button      who has the button
     seats       everyone dealt in, from the button round the table, as
-                {"name", "chips", "cards"}: chips is the stack before the blinds, and cards
-                the two hole cards, folded players' included
+                {"name", "chips", "cards"}: chips is the stack before the antes and blinds,
+                and cards the two hole cards, folded players' included
     blinds      {"small": {"name", "amount"}, "big": {"name", "amount"}}, the chips each blind
                 actually put in. With two players the button posts the small blind.
     actions     every decision in order, as {"name", "street", "action", "amount"}: amount is
@@ -50,11 +61,23 @@ A "hand" line is one whole hand, written once its last pot is paid:
                 game.PotAwarded: eligible and winners run from the first player left of the
                 button, shares are the chips each winner got in the same order, the first
                 taking any odd chips, and uncalled is how much of the pot was its winner's own
-                bet coming back unmatched. Only the last pot can have uncalled chips.
+                bet coming back unmatched. Only the last pot can have uncalled chips, except
+                in format 2 (see game.Payout).
+In format 2 it also has, after "hand":
+    level       the hand's blind level, counting from 1
+after "big_blind":
+    ante        the ante at this level, 0 for none
+    big_blind_ante  whether the big blind posts one ante for the table, rather than each
+                player posting their own
+and after "blinds":
+    antes       the antes put in, as {"name", "amount"}: everyone dealt in from the button
+                with each player posting, only the big blind with a big blind ante, and
+                empty with no ante. A short stack puts in less (see blinds for the order).
 
-A player's stack after the hand is their seat's chips, less their bet on each street, plus
-their shares. A bet on a street is the amount of the player's last call or raise there, which
-includes any blind, or the blind alone for a blind who never called or raised.
+A player's stack after the hand is their seat's chips, less their ante, less their bet on each
+street, plus their shares. A bet on a street is the amount of the player's last call or raise
+there, which includes any blind, or the blind alone for a blind who never called or raised.
+Antes aren't part of any bet.
 
 A "busted" line comes after the hand a player ran out of chips in, worst place first when
 several do: "hand", "name" and "place", where 1 is the winner.
@@ -76,12 +99,15 @@ An example hand, wrapped here but on one line in a file:
 """
 import json
 from typing import IO, Callable, Iterable, Iterator
+from blinds import BlindLevel, BlindSchedule, blind_schedule
 from card import Card
-from game import (Action, ActionTaken, BlindsPosted, HandStarted, PotAwarded, SeatStart,
-                  Showdown, ShownHand, Street, StreetDealt)
+from game import (Action, ActionTaken, BlindsPosted, HandStarted, PostedAnte, PotAwarded,
+                  SeatStart, Showdown, ShownHand, Street, StreetDealt)
 from match import MatchEvent, MatchOver, PlayerBusted, Standing
 
-FORMAT = 1
+# The newest format, and every format this module reads.
+FORMAT = 2
+FORMATS = (1, 2)
 
 # The streets after preflop, with how many cards are on the board once each is dealt.
 _BOARD_SIZES = [(Street.FLOP, 3), (Street.TURN, 4), (Street.RIVER, 5)]
@@ -119,6 +145,7 @@ class HandHistoryWriter:
         self._file = file
         self._on_event = on_event
         self._match = 0
+        self._format = 1
         self._blind_sizes = (0, 0)
         # The hand number the next HandStarted should have, or None before any start_match.
         self._next_hand: int | None = None
@@ -127,18 +154,30 @@ class HandHistoryWriter:
         self._unpaid = 0
         self._round: dict[str, int] = {}
 
-    def start_match(self, players: list[str], starting_chips: int, small_blind: int,
-                    big_blind: int, max_hands: int | None = None, info: dict | None = None):
+    def start_match(self, players: list[str], starting_chips: int, small_blind: int | None,
+                    big_blind: int | None, max_hands: int | None = None,
+                    info: dict | None = None, schedule: BlindSchedule | None = None):
         """Writes a match line. The hands after it belong to this match until the next one.
         players are the names in seating order, as the Match was given them. info is anything
-        else worth keeping, as long as json can write it."""
+        else worth keeping, as long as json can write it. The blinds and schedule are the
+        Match's: with a schedule, small_blind and big_blind can be None, and the match is
+        written in format 2 unless the schedule is fixed blinds with no ante."""
+        schedule = blind_schedule(small_blind, big_blind, schedule)
+        first = schedule.levels[0]
         self._match += 1
-        self._blind_sizes = (small_blind, big_blind)
+        self._format = 1 if schedule.is_fixed_blinds else 2
+        self._blind_sizes = (first.small_blind, first.big_blind)
         self._next_hand = 1
-        self._write({"type": "match", "format": FORMAT, "match": self._match,
-                     "players": list(players), "starting_chips": starting_chips,
-                     "small_blind": small_blind, "big_blind": big_blind,
-                     "max_hands": max_hands, "info": dict(info or {})})
+        record = {"type": "match", "format": self._format, "match": self._match,
+                  "players": list(players), "starting_chips": starting_chips,
+                  "small_blind": first.small_blind, "big_blind": first.big_blind,
+                  "max_hands": max_hands, "info": dict(info or {})}
+        if self._format == 2:
+            record["levels"] = [{"small_blind": level.small_blind, "big_blind": level.big_blind,
+                                 "ante": level.ante, "big_blind_ante": level.big_blind_ante}
+                                for level in schedule.levels]
+            record["hands_per_level"] = schedule.hands_per_level
+        self._write(record)
 
     def __call__(self, event: MatchEvent):
         self._record(event)
@@ -149,7 +188,7 @@ class HandHistoryWriter:
         self._file.write(json.dumps(record, separators=(",", ":")) + "\n")
 
     def _line(self, kind: str, **fields):
-        return {"type": kind, "format": FORMAT, "match": self._match, **fields}
+        return {"type": kind, "format": self._format, "match": self._match, **fields}
 
     def _record(self, event: MatchEvent):
         if isinstance(event, HandStarted):
@@ -158,17 +197,31 @@ class HandHistoryWriter:
                 raise ValueError(f"Hand {event.hand} doesn't follow on from match {self._match}. "
                                  "Call start_match before each match's first hand.")
             self._next_hand = event.hand + 1
-            small, big = self._blind_sizes
-            self._hand = self._line(
-                "hand", hand=event.hand, small_blind=small, big_blind=big, button=event.button,
-                seats=[{"name": s.name, "chips": s.chips, "cards": _texts(s.cards)}
-                       for s in event.seats],
-                blinds=None, actions=[], board=[], showdown=None, pots=[])
+            seats = [{"name": s.name, "chips": s.chips, "cards": _texts(s.cards)}
+                     for s in event.seats]
+            if self._format == 1:
+                small, big = self._blind_sizes
+                self._hand = self._line(
+                    "hand", hand=event.hand, small_blind=small, big_blind=big,
+                    button=event.button, seats=seats, blinds=None, actions=[], board=[],
+                    showdown=None, pots=[])
+            else:
+                stakes = event.stakes
+                self._hand = self._line(
+                    "hand", hand=event.hand, level=event.level,
+                    small_blind=stakes.small_blind, big_blind=stakes.big_blind,
+                    ante=stakes.ante, big_blind_ante=stakes.big_blind_ante, button=event.button,
+                    seats=seats, blinds=None, antes=[], actions=[], board=[], showdown=None,
+                    pots=[])
         elif isinstance(event, BlindsPosted):
             self._hand["blinds"] = {"small": {"name": event.small_blind, "amount": event.small_amount},
                                     "big": {"name": event.big_blind, "amount": event.big_amount}}
+            if self._format == 2:
+                self._hand["antes"] = [{"name": ante.name, "amount": ante.amount}
+                                       for ante in event.antes]
             self._round = {event.small_blind: event.small_amount, event.big_blind: event.big_amount}
-            self._unpaid = event.small_amount + event.big_amount
+            self._unpaid = (event.small_amount + event.big_amount
+                            + sum(ante.amount for ante in event.antes))
         elif isinstance(event, ActionTaken):
             self._hand["actions"].append({"name": event.name, "street": event.street.value,
                                           "action": event.action.value, "amount": event.amount})
@@ -210,9 +263,9 @@ def read_records(lines: Iterable[str]) -> Iterator[dict]:
             raise ValueError(f"Line {number} isn't a JSON object.")
         version = record.get("format")
         # True equals 1 in Python, so check the type as well as the value.
-        if type(version) is not int or version != FORMAT:
-            raise ValueError(f"Line {number} is in format {version!r}, "
-                             f"but only format {FORMAT} can be read.")
+        if type(version) is not int or version not in FORMATS:
+            raise ValueError(f"Line {number} is in format {version!r}, but only formats "
+                             f"{' and '.join(map(str, FORMATS))} can be read.")
         yield record
 
 
@@ -229,13 +282,18 @@ def record_events(record: dict) -> list[MatchEvent]:
     if kind != "hand":
         return []
     blinds = record["blinds"]
+    # Format 1 has no levels or antes: every hand is at level 1 with no ante.
+    stakes = BlindLevel(record["small_blind"], record["big_blind"], record.get("ante", 0),
+                        record.get("big_blind_ante", False))
     events: list[MatchEvent] = [
         HandStarted(record["hand"], record["button"], blinds["small"]["name"],
                     blinds["big"]["name"],
                     tuple(SeatStart(s["name"], s["chips"], _cards(s["cards"]))
-                          for s in record["seats"])),
+                          for s in record["seats"]),
+                    record.get("level", 1), stakes),
         BlindsPosted(blinds["small"]["name"], blinds["small"]["amount"],
-                     blinds["big"]["name"], blinds["big"]["amount"])]
+                     blinds["big"]["name"], blinds["big"]["amount"],
+                     tuple(PostedAnte(a["name"], a["amount"]) for a in record.get("antes", [])))]
     board = record["board"]
     streets = [(Street.PREFLOP, 0)] + [(s, size) for s, size in _BOARD_SIZES if len(board) >= size]
     dealt = 0

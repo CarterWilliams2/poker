@@ -4,6 +4,7 @@ import random
 from contextlib import nullcontext
 # The UI imports AGENTS from this module, so keep it importable from here.
 from agents import AGENTS
+from blinds import BlindSchedule, parse_levels
 from hand_history import HandHistoryWriter
 from match import MIN_PLAYERS, MAX_PLAYERS
 from simulation import CashSimulation, Simulation
@@ -26,6 +27,16 @@ def main():
     parser.add_argument("--chips", type=int, default=100, help="starting chips (default 100)")
     parser.add_argument("--max-hands", type=int, default=1000,
                         help="hands before a game goes to the chip leader (default 1000)")
+    parser.add_argument("--levels", default="1/2",
+                        help="the blinds as small/big, or small/big/ante with each player "
+                             "posting an ante; several levels separated by commas go up every "
+                             "--hands-per-level hands, as in 1/2,2/4/1,3/6/2 (default 1/2; one "
+                             "level only with --hands)")
+    parser.add_argument("--hands-per-level", type=int, default=10,
+                        help="hands at each level with more than one in --levels (default 10)")
+    parser.add_argument("--big-blind-ante", action="store_true",
+                        help="the big blind posts each level's ante for the whole table, "
+                             "instead of each player posting one")
     parser.add_argument("--seed", type=int, default=None, help="seed for repeatable results")
     parser.add_argument("--workers", type=int, default=None,
                         help=f"play games or deals in this many processes, each with its own "
@@ -44,6 +55,15 @@ def main():
         parser.error("--hands must be at least 1")
     if args.workers is not None and args.workers < 1:
         parser.error("--workers must be at least 1")
+    try:
+        levels = parse_levels(args.levels, args.big_blind_ante)
+        args.schedule = BlindSchedule(levels, args.hands_per_level if len(levels) > 1 else None)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.big_blind_ante and not any(level.ante for level in levels):
+        parser.error("--big-blind-ante needs a level with an ante, like --levels 1/2/2")
+    if args.hands is not None and len(levels) > 1:
+        parser.error("--hands plays every hand from fresh stacks, so --levels can only have one")
 
     rng = random.Random(args.seed)
     # With workers, seats hold each bot's builder, so every game or deal builds its own.
@@ -67,9 +87,8 @@ def count_wins(seats, args, rng, history):
         if number % max(1, args.games // 10) == 0 or number == args.games:
             print(f"  {number}/{args.games} games played", flush=True)
 
-    simulation = Simulation(seats, args.chips, small_blind=1, big_blind=2,
-                            max_hands=args.max_hands, rng=rng, history=history,
-                            workers=args.workers)
+    simulation = Simulation(seats, args.chips, max_hands=args.max_hands, rng=rng,
+                            history=history, workers=args.workers, schedule=args.schedule)
     results = simulation.run(args.games, on_game)
 
     print(f"\n{results.games} games, {results.hands} hands, {results.draws} draws\n")
@@ -83,9 +102,8 @@ def measure_chips(seats, args, rng, history):
         if number % max(1, args.hands // 10) == 0 or number == args.hands:
             print(f"  {number}/{args.hands} deals played", flush=True)
 
-    simulation = CashSimulation(seats, args.chips, small_blind=1, big_blind=2,
-                                duplicate=not args.no_duplicate, rng=rng, history=history,
-                                workers=args.workers)
+    simulation = CashSimulation(seats, args.chips, duplicate=not args.no_duplicate, rng=rng,
+                                history=history, workers=args.workers, schedule=args.schedule)
     results = simulation.run(args.hands, on_deal)
 
     print(f"\n{args.hands} deals, {results.hands} hands, stacks of {args.chips} reset every hand\n")

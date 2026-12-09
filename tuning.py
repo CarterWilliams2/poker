@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 from agent import Agent
 from hand_strength_agent import HandStrengthAgent
+from blinds import BlindSchedule
 from simulation import CashSimulation, ChipRecord, worker_pool
 
 # The name a trial gives to the head-to-head game between the challenger and the current best.
@@ -54,6 +55,8 @@ class _Play:
     starting_chips: int
     small_blind: int
     big_blind: int
+    ante: int = 0
+    big_blind_ante: bool = False
 
 def _run_play(play: _Play):
     """Plays a _Play and returns what its settings won on each deal, in big blinds. Worker
@@ -63,8 +66,10 @@ def _run_play(play: _Play):
              if isinstance(play.opponent, dict) else play.opponent(random.Random(seeds[1])))
     seats = [("Challenger", play.make_agent(play.settings, random.Random(seeds[0]))),
              ("Opponent", other)]
-    simulation = CashSimulation(seats, play.starting_chips, play.small_blind, play.big_blind,
-                                rng=random.Random(seeds[2]))
+    schedule = BlindSchedule.fixed(play.small_blind, play.big_blind, play.ante,
+                                   play.big_blind_ante)
+    simulation = CashSimulation(seats, play.starting_chips, rng=random.Random(seeds[2]),
+                                schedule=schedule)
     return simulation.run(play.deals).records["Challenger"].deals
 
 class Tuner:
@@ -91,15 +96,23 @@ class Tuner:
     one, or classes, but not lambdas or nested functions. Workers are started with spawn on
     every platform, as macOS does by default, and are kept for a whole tune or compare call,
     since each takes a moment to start.
+
+    ante, if given, has every deal played with that ante, which the big blind posts for the
+    table with big_blind_ante, and each player otherwise (see blinds).
     """
 
     def __init__(self, make_agent: Callable[[dict, random.Random], Agent],
                  parameters: list[Parameter], deals: int,
                  opponents: dict[str, Callable[[random.Random], Agent]] | None = None,
                  starting_chips: int = 100, small_blind: int = 1, big_blind: int = 2,
-                 rng: random.Random | None = None, workers: int = 1):
+                 rng: random.Random | None = None, workers: int = 1, ante: int = 0,
+                 big_blind_ante: bool = False):
         if workers < 1:
             raise ValueError(f"workers must be at least 1, got {workers}.")
+        # Checked here rather than in the first deal, which may be in a worker.
+        BlindSchedule.fixed(small_blind, big_blind, ante, big_blind_ante)
+        self._ante = ante
+        self._big_blind_ante = big_blind_ante
         self._make_agent = make_agent
         self._parameters = parameters
         self._deals = deals
@@ -233,7 +246,8 @@ class Tuner:
         """A heads-up run of settings against opponent, settings for another copy of the agent
         or a function building one."""
         return _Play(self._make_agent, settings, opponent, seeds, self._deals,
-                     self._starting_chips, self._small_blind, self._big_blind)
+                     self._starting_chips, self._small_blind, self._big_blind, self._ante,
+                     self._big_blind_ante)
 
 class _Results:
     """What a trial's runs won, from worker processes when there's a pool, or played here when

@@ -38,6 +38,11 @@ def main():
                         default=sorted(OPPONENTS), metavar="OPPONENT",
                         help=f"pool opponents besides the agent itself (default all: "
                              f"{', '.join(sorted(OPPONENTS))}); pass none for head-to-head only")
+    parser.add_argument("--ante", type=int, default=0,
+                        help="an ante every player posts each deal, at blinds of 1 and 2 "
+                             "(default 0, none)")
+    parser.add_argument("--big-blind-ante", action="store_true",
+                        help="the big blind posts the ante for the table instead")
     parser.add_argument("--seed", type=int, default=None, help="seed for repeatable results")
     parser.add_argument("--workers", type=int, default=1,
                         help=f"processes playing trials at once; any number gives the same "
@@ -45,6 +50,11 @@ def main():
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be at least 1")
+    if args.ante < 0:
+        parser.error("--ante can't be negative")
+    if args.big_blind_ante and not args.ante:
+        parser.error("--big-blind-ante needs an --ante")
+    antes = {"ante": args.ante, "big_blind_ante": args.big_blind_ante}
 
     make_agent = functools.partial(make_strength_agent, samples=args.samples)
 
@@ -60,7 +70,7 @@ def main():
     best_so_far = dict(DEFAULTS)
     opponents = {name: OPPONENTS[name] for name in args.opponents}
     tuner = Tuner(make_agent, PARAMETERS, args.deals, opponents, rng=random.Random(args.seed),
-                  workers=args.workers)
+                  workers=args.workers, **antes)
     print(f"Tuning from {DEFAULTS} against itself and {', '.join(opponents) or 'nobody else'}")
     tuned = tuner.tune(DEFAULTS, args.rounds, on_trial)
 
@@ -68,7 +78,7 @@ def main():
     if tuned != DEFAULTS:
         check = Tuner(make_agent, PARAMETERS, args.check_deals, opponents,
                       rng=random.Random(None if args.seed is None else args.seed + 1),
-                      workers=args.workers).compare(0, tuned, DEFAULTS)
+                      workers=args.workers, **antes).compare(0, tuned, DEFAULTS)
         print(f"Against the defaults over {args.check_deals} fresh deals: "
               f"{check.bb_per_100:+.1f} ± {check.margin:.1f} bb/100 ({breakdown(check)})")
 

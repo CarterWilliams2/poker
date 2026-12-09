@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Iterator
 from agent import Agent
+from blinds import BlindSchedule, blind_schedule
 from hand_history import HandHistoryWriter
 from match import Match
 
@@ -159,20 +160,25 @@ class Simulation:
     so any number of workers gives exactly the same results and history, but not the same as
     workers=None with the same seed. workers=1 plays that way in this process. on_game is still
     called in game order, but with None for the match, which was played elsewhere.
+
+    schedule, if given, raises the blinds and antes in every game as Match's does, each game
+    starting again from its first level, with small_blind and big_blind left out or its first
+    level's.
     """
 
     def __init__(self, seats: list[tuple[str, Agent]] | list[tuple[str, Builder]],
-                 starting_chips: int, small_blind: int, big_blind: int,
-                 max_hands: int | None = None, rng: random.Random | None = None,
-                 history: HandHistoryWriter | None = None, workers: int | None = None):
+                 starting_chips: int, small_blind: int | None = None,
+                 big_blind: int | None = None, max_hands: int | None = None,
+                 rng: random.Random | None = None, history: HandHistoryWriter | None = None,
+                 workers: int | None = None, schedule: BlindSchedule | None = None):
+        schedule = blind_schedule(small_blind, big_blind, schedule)
         # Building one match up front checks the seats the same way every game will.
-        Match(seats, starting_chips, small_blind, big_blind)
+        Match(seats, starting_chips, schedule=schedule)
         _check_workers(workers, seats)
         self._workers = workers
         self._seats = seats
         self._starting_chips = starting_chips
-        self._small_blind = small_blind
-        self._big_blind = big_blind
+        self._schedule = schedule
         self._max_hands = max_hands
         self._rng = rng or random.Random()
         self._history = history
@@ -186,9 +192,9 @@ class Simulation:
             seats = self._seats[shift:] + self._seats[:shift]
             if self._history is not None:
                 self._history.start_match([name for name, _ in seats], self._starting_chips,
-                                          self._small_blind, self._big_blind, self._max_hands)
-            match = Match(seats, self._starting_chips, self._small_blind, self._big_blind,
-                          rng=self._rng, on_event=self._history)
+                                          None, None, self._max_hands, schedule=self._schedule)
+            match = Match(seats, self._starting_chips, rng=self._rng, on_event=self._history,
+                          schedule=self._schedule)
             standings = match.run(self._max_hands)
             _add_game(results, [(p.name, p.chips) for p in standings], match.hands_played)
             if on_game:
@@ -198,8 +204,8 @@ class Simulation:
     def _run_independent(self, games: int, on_game: Callable[[int, None], None] | None,
                          results: SimulationResults):
         seeds = _unit_seeds(self._rng, games)
-        jobs = [_Games(self._seats, self._starting_chips, self._small_blind, self._big_blind,
-                       self._max_hands, first, job_seeds, self._history is not None)
+        jobs = [_Games(self._seats, self._starting_chips, self._schedule, self._max_hands,
+                       first, job_seeds, self._history is not None)
                 for first, job_seeds in _jobs(seeds, self._workers, GAMES_A_JOB)]
         number = 0
         with worker_pool(self._workers) as pool:
@@ -207,8 +213,8 @@ class Simulation:
                 for names, standings, hands, events in played:
                     number += 1
                     if self._history is not None:
-                        self._history.start_match(names, self._starting_chips, self._small_blind,
-                                                  self._big_blind, self._max_hands)
+                        self._history.start_match(names, self._starting_chips, None, None,
+                                                  self._max_hands, schedule=self._schedule)
                     _replay(self._history, events)
                     _add_game(results, standings, hands)
                     if on_game:
@@ -231,8 +237,7 @@ class _Games:
     """A run of independent games for a worker, numbered from first, one seed each."""
     seats: list[tuple[str, Builder]]
     starting_chips: int
-    small_blind: int
-    big_blind: int
+    schedule: BlindSchedule
     max_hands: int | None
     first: int
     seeds: tuple[int, ...]
@@ -248,8 +253,8 @@ def _play_games(job: _Games):
         shift = (job.first + offset) % len(agents)
         seats = agents[shift:] + agents[:shift]
         events = [] if job.record else None
-        match = Match(seats, job.starting_chips, job.small_blind, job.big_blind, rng=deck,
-                      on_event=events.append if job.record else None)
+        match = Match(seats, job.starting_chips, rng=deck,
+                      on_event=events.append if job.record else None, schedule=job.schedule)
         standings = match.run(job.max_hands)
         played.append(([name for name, _ in seats], [(p.name, p.chips) for p in standings],
                        match.hands_played, events))
@@ -300,20 +305,29 @@ class CashSimulation:
     default the agents carry on from one deal to the next, and given a number, seats hold
     builders and each deal gets its own seed for its agents and deck. One deal's replays share
     its agents and cards. Any number of workers gives exactly the same results and history.
+
+    schedule, if given, sets the blinds and ante instead of small_blind and big_blind, which
+    can then be left out. Every hand is the first of its own match, so the schedule can only
+    have one level: it's for playing with antes. Chips won are still counted in big blinds.
     """
 
     def __init__(self, seats: list[tuple[str, Agent]] | list[tuple[str, Builder]],
-                 starting_chips: int, small_blind: int, big_blind: int, duplicate: bool = True,
+                 starting_chips: int, small_blind: int | None = None,
+                 big_blind: int | None = None, duplicate: bool = True,
                  rng: random.Random | None = None, history: HandHistoryWriter | None = None,
-                 workers: int | None = None):
+                 workers: int | None = None, schedule: BlindSchedule | None = None):
+        schedule = blind_schedule(small_blind, big_blind, schedule)
+        if len(schedule.levels) > 1:
+            raise ValueError("Each hand of a CashSimulation is a match of its own, played at the "
+                             "first level, so its schedule can only have one.")
         # Checks the seats the same way every hand will.
-        Match(seats, starting_chips, small_blind, big_blind)
+        Match(seats, starting_chips, schedule=schedule)
         _check_workers(workers, seats)
         self._workers = workers
         self._seats = seats
         self._starting_chips = starting_chips
-        self._small_blind = small_blind
-        self._big_blind = big_blind
+        self._schedule = schedule
+        self._big_blind = schedule.levels[0].big_blind
         self._duplicate = duplicate
         self._rng = rng or random.Random()
         self._history = history
@@ -332,10 +346,10 @@ class CashSimulation:
                 seats = self._seats[shift:] + self._seats[:shift]
                 if self._history is not None:
                     self._history.start_match([name for name, _ in seats], self._starting_chips,
-                                              self._small_blind, self._big_blind, max_hands=1,
-                                              info={"deal": number + 1})
-                match = Match(seats, self._starting_chips, self._small_blind, self._big_blind,
-                              rng=random.Random(seed), on_event=self._history)
+                                              None, None, max_hands=1, info={"deal": number + 1},
+                                              schedule=self._schedule)
+                match = Match(seats, self._starting_chips, rng=random.Random(seed),
+                              on_event=self._history, schedule=self._schedule)
                 match.play_hand()
                 results.hands += 1
                 for player in match.players:
@@ -349,8 +363,8 @@ class CashSimulation:
     def _run_independent(self, deals: int, on_deal: Callable[[int], None] | None,
                          results: CashResults):
         seeds = _unit_seeds(self._rng, deals)
-        jobs = [_Deals(self._seats, self._starting_chips, self._small_blind, self._big_blind,
-                       self._duplicate, first, job_seeds, self._history is not None)
+        jobs = [_Deals(self._seats, self._starting_chips, self._schedule, self._duplicate,
+                       first, job_seeds, self._history is not None)
                 for first, job_seeds in _jobs(seeds, self._workers, DEALS_A_JOB)]
         number = 0
         with worker_pool(self._workers) as pool:
@@ -359,9 +373,9 @@ class CashSimulation:
                     number += 1
                     for names, events in matches:
                         if self._history is not None:
-                            self._history.start_match(names, self._starting_chips,
-                                                      self._small_blind, self._big_blind,
-                                                      max_hands=1, info={"deal": number})
+                            self._history.start_match(names, self._starting_chips, None, None,
+                                                      max_hands=1, info={"deal": number},
+                                                      schedule=self._schedule)
                         _replay(self._history, events)
                     results.hands += len(matches)
                     for name, chips in won.items():
@@ -375,8 +389,7 @@ class _Deals:
     """A run of independent deals for a worker, numbered from first, one seed each."""
     seats: list[tuple[str, Builder]]
     starting_chips: int
-    small_blind: int
-    big_blind: int
+    schedule: BlindSchedule
     duplicate: bool
     first: int
     seeds: tuple[int, ...]
@@ -398,9 +411,9 @@ def _play_deals(job: _Deals):
         for shift in shifts:
             seats = agents[shift:] + agents[:shift]
             events = [] if job.record else None
-            match = Match(seats, job.starting_chips, job.small_blind, job.big_blind,
-                          rng=random.Random(deck_seed),
-                          on_event=events.append if job.record else None)
+            match = Match(seats, job.starting_chips, rng=random.Random(deck_seed),
+                          on_event=events.append if job.record else None,
+                          schedule=job.schedule)
             match.play_hand()
             for player in match.players:
                 won[player.name] += player.chips - job.starting_chips

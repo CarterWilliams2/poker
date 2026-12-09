@@ -48,7 +48,12 @@ class LegalActions:
 class TableView:
     """Everything one player is allowed to know when it's their turn: their own cards plus the
     public state of the table. Agents get this instead of the game, so they can't see anyone
-    else's cards."""
+    else's cards.
+
+    small_blind, big_blind, ante and big_blind_ante are this hand's, at its blind level, which
+    counts from 1 and only changes between hands (see blinds). pot holds every chip put in this
+    hand, antes included, and committed_this_hand includes the player's ante, but an ante is
+    never part of committed_this_round or current_bet."""
     name: str
     hand: tuple[Card, ...]
     chips: int
@@ -65,6 +70,9 @@ class TableView:
     seats: tuple[SeatView, ...]
     history: tuple[ActionRecord, ...]
     legal: LegalActions
+    ante: int = 0
+    big_blind_ante: bool = False
+    level: int = 1
 
     @property
     def button(self):
@@ -92,6 +100,9 @@ class TableView:
             seats=_seat_views(game),
             history=_action_records(game),
             legal=_legal_actions(player, game),
+            ante=game.stakes.ante,
+            big_blind_ante=game.stakes.big_blind_ante,
+            level=game.level,
         )
 
 @dataclass(frozen=True)

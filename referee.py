@@ -8,6 +8,7 @@ import dataclasses
 import json
 from collections import Counter
 from enum import Enum
+from blinds import BlindSchedule, blind_schedule
 from card import Card
 from game import (Action, ActionTaken, BlindsPosted, HandStarted, PotAwarded, Showdown, Street,
                   StreetDealt)
@@ -21,7 +22,8 @@ SPOTS = ("hands", "showdowns", "side pots", "split pots", "odd chips", "uncalled
          "short blinds", "calls all-in for less", "short all-in raises",
          "raises closed by a short all-in", "boards run out with no betting left",
          "everyone all-in", "folded chips returned", "buttons moved for heads-up", "busted",
-         "matches over")
+         "matches over", "antes", "big blind antes", "all-in for the ante",
+         "chips returned to several folded players", "levels went up")
 
 _NEXT_STREET = {Street.PREFLOP: Street.FLOP, Street.FLOP: Street.TURN, Street.TURN: Street.RIVER}
 _NEW_CARDS = {Street.FLOP: 3, Street.TURN: 1, Street.RIVER: 1}
@@ -64,6 +66,11 @@ class Referee:
       last hand's big blind takes it if still in, so nobody posts the big blind twice in a row.
       Everyone with chips is dealt in with the stack the last hand left them, the blinds sit in
       the right seats and post what they owe or all they have, and no card is dealt twice.
+    - Blind levels and antes: each hand is at the level the schedule says for its number, which
+      only goes up between hands, one level every hands_per_level hands until the last. Each
+      player's ante is posted by everyone before the blinds, and a big blind ante by the big
+      blind after the blind, each of what's owed or all that's left. A big blind ante is dead
+      money: it goes in the main pot and nobody has to match it.
     - Each action: it's the turn of the player making it, and the move is one LegalActions
       would offer: a check only with nothing to call, and a call only with something to call,
       of all it costs or all the player has. A raise is only allowed when someone else could
@@ -78,18 +85,20 @@ class Referee:
       chips nobody matched come back as the last pot's uncalled chips. A folded player's chips
       over the top level come back to them in a pot of their own after the others, since an
       all-in player only wins what they put in from each other player. Either way, only the
-      last pot ever has chips coming back. Chips coming back to a folded player are also
-      checked against why they can, from the betting rather than the pots: they go to the
-      small blind, in a hand with no raise, and they're the most anyone put in less the next
-      most.
+      last pot ever has chips coming back, except that with each player posting an ante,
+      several folded players can each get some back, in pots of their own at the end. Chips
+      coming back to a folded player are also checked against why they can, from the betting
+      rather than the pots (see _check_folded_chips_returned).
     - Chips: no stack is ever negative, and the stacks plus the chips put in this hand always
       add up to what the match started with. Everyone who runs out is reported busted after
-      the hand, worst place first, and MatchOver's standings are the real stacks.
+      the hand, worst place first (with a big blind ante, by their stacks after the ante, as
+      Poker TDA Rule 22 has it), and MatchOver's standings are the real stacks.
 
     A HandStarted with hand 1 starts a new match, so one Referee can follow a Simulation or a
-    CashSimulation. small_blind and big_blind are the match's blind sizes. history, if given,
-    is the HistoryCheck a HandHistoryWriter in front of this referee writes to, and each line
-    is checked once its hand, busted player or match is over.
+    CashSimulation. small_blind and big_blind are the match's blind sizes, or schedule its
+    blind schedule, as Match takes them. history, if given, is the HistoryCheck a
+    HandHistoryWriter in front of this referee writes to, and each line is checked once its
+    hand, busted player or match is over.
 
     seen counts the odd spots in SPOTS the events went through, so a run can show what it
     covered. check_view, check_hand_over and check_payouts check what the engine shows
@@ -97,9 +106,17 @@ class Referee:
     count.
     """
 
-    def __init__(self, small_blind: int, big_blind: int, history: HistoryCheck | None = None):
-        self._small_blind = small_blind
-        self._big_blind = big_blind
+    def __init__(self, small_blind: int | None, big_blind: int | None,
+                 history: HistoryCheck | None = None, schedule: BlindSchedule | None = None):
+        schedule = blind_schedule(small_blind, big_blind, schedule)
+        # Only the schedule's data is used: the level of each hand is worked out here.
+        self._levels = schedule.levels
+        self._hands_per_level = schedule.hands_per_level
+        self._fixed_blinds = len(self._levels) == 1 and self._levels[0].ante == 0
+        self._level = 1
+        self._stakes = self._levels[0]
+        self._dead = 0
+        self._dead_from = None
         self._history = history
         self.seen: Counter = Counter()
         self._match = 0
@@ -185,6 +202,15 @@ class Referee:
                         f"{button}, is {with_chips[at:] + with_chips[:at]}")
             self._check(all(seat.chips == self._stacks[seat.name] for seat in event.seats),
                         "a stack isn't what the last hand left it")
+            # A new level starts every hands_per_level hands, until the last.
+            if (self._hands_per_level is not None and self._level < len(self._levels)
+                    and (event.hand - 1) % self._hands_per_level == 0):
+                self._level += 1
+                self.seen["levels went up"] += 1
+        self._stakes = self._levels[self._level - 1]
+        self._check((event.level, event.stakes) == (self._level, self._stakes),
+                    f"hand {event.hand} is at level {event.level}, {event.stakes}, not level "
+                    f"{self._level}, {self._stakes}")
         # Seats run from the button.
         self._check(event.button == names[0], f"the button is {event.button}, not {names[0]}")
         self._button = names[0]
@@ -203,7 +229,11 @@ class Referee:
         self._board: list[Card] = []
         self._street = Street.PREFLOP
         self._folded: set[str] = set()
+        # Every chip each player put in this hand, antes included.
         self._put_in = {name: 0 for name in names}
+        # A big blind ante, which nobody has to match, and who put it in.
+        self._dead = 0
+        self._dead_from = None
         self._start_chips = {seat.name: seat.chips for seat in event.seats}
         # Every action this hand, as the history a TableView shows.
         self._records: list[ActionRecord] = []
@@ -215,6 +245,7 @@ class Referee:
     def _start_match(self, event: HandStarted):
         self._match += 1
         self._number = 1
+        self._level = 1
         self._table = [seat.name for seat in event.seats]
         self._stacks = {seat.name: seat.chips for seat in event.seats}
         self._check(all(chips > 0 for chips in self._stacks.values()),
@@ -225,7 +256,7 @@ class Referee:
     def _start_round(self):
         self._round = {name: 0 for name in self._seats}
         self._bet = 0
-        self._full_raise = self._big_blind
+        self._full_raise = self._stakes.big_blind
         # The bet each player faced after their last action this round.
         self._faced: dict[str, int] = {}
         self._queue_round()
@@ -255,19 +286,48 @@ class Referee:
         self._put_in[name] += chips
         self._round[name] = total
 
+    def _matched(self, name: str):
+        """What name put in that the others have to match to win it: all of it, but a big
+        blind ante."""
+        return self._put_in[name] - (self._dead if name == self._dead_from else 0)
+
+    def _post_antes(self, names: list[str]):
+        """Has each of names put in the ante, or all they have left, before or after the
+        blinds as the kind of ante has it. Returns the antes, as (name, amount) pairs."""
+        posted = []
+        for name in names:
+            amount = min(self._stacks[name], self._stakes.ante)
+            self._stacks[name] -= amount
+            self._put_in[name] += amount
+            self.seen["all-in for the ante"] += amount > 0 and self._stacks[name] == 0
+            posted.append((name, amount))
+        return posted
+
     def _blinds_posted(self, event: BlindsPosted):
         self._check(self._phase == "blinds", "blinds were posted outside the start of a hand")
         self._check((event.small_blind, event.big_blind) == self._blinds,
                     f"{event.small_blind} and {event.big_blind} posted the blinds, not "
                     f"{' and '.join(self._blinds)}")
-        for name, amount, size in [(event.small_blind, event.small_amount, self._small_blind),
-                                   (event.big_blind, event.big_amount, self._big_blind)]:
+        stakes = self._stakes
+        each_antes = stakes.ante > 0 and not stakes.big_blind_ante
+        # Each player's ante goes in before the blinds, so a short stack pays it first.
+        antes = self._post_antes(self._seats) if each_antes else []
+        self.seen["antes"] += each_antes
+        for name, amount, size in [(event.small_blind, event.small_amount, stakes.small_blind),
+                                   (event.big_blind, event.big_amount, stakes.big_blind)]:
             owed = min(size, self._stacks[name])
             self._check(amount == owed, f"{name} posted {amount} for a blind of {size}, not {owed}")
             self.seen["short blinds"] += amount < size
             self._bet_chips(name, amount)
+        if stakes.ante > 0 and stakes.big_blind_ante:
+            # A big blind ante goes in after the big blind's blind, and is dead money.
+            antes = self._post_antes([event.big_blind])
+            self._dead, self._dead_from = antes[0][1], event.big_blind
+            self.seen["big blind antes"] += 1
+        posted = [(ante.name, ante.amount) for ante in event.antes]
+        self._check(posted == antes, f"the antes were {posted}, not {antes}")
         # The bet to call is the big blind even when it's posted short.
-        self._bet = self._big_blind
+        self._bet = stakes.big_blind
         self._phase = "betting"
         # Posting can put a blind all in, so who can act is worked out again.
         self._queue_round()
@@ -389,24 +449,33 @@ class Referee:
         self._check(showdown or len(in_hand) == 1, "pots were paid without a showdown")
         left_of_button = self._seats[1:] + self._seats[:1]
         players = [name for name in left_of_button if name not in self._folded]
-        put_in = self._put_in
+        # The stacks once the betting is over, before any pot is paid.
+        self._stacks_at_the_end = dict(self._stacks)
+        put_in = {name: self._matched(name) for name in self._seats}
         pots = []
         previous = 0
         for level in sorted({put_in[name] for name in players}):
             amount = sum(min(chips, level) - min(chips, previous) for chips in put_in.values())
             pots.append([amount, tuple(name for name in players if put_in[name] >= level), 0])
             previous = level
+        # A big blind ante is in the main pot, whoever wins it.
+        pots[0][0] += self._dead
         top = max(players, key=lambda name: put_in[name])
         others = max(chips for name, chips in put_in.items() if name != top)
         pots[-1][2] = max(0, put_in[top] - others)
         # A folded player's chips over everyone still in come back to them, as nobody left can
-        # win them. Only a small blind folding to a big blind all in for less has any.
+        # win them. Without each player's ante, only a small blind folding to a big blind all
+        # in for less has any. With them, everyone who folds to players all in for less than
+        # their ante can.
         refunds = [[put_in[name] - put_in[top], (name,), put_in[name] - put_in[top]]
                    for name in left_of_button if put_in[name] > put_in[top]]
         self.seen["folded chips returned"] += bool(refunds)
+        self.seen["chips returned to several folded players"] += len(refunds) > 1
         pots += refunds
+        # Chips only come back from the end, from the top of the biggest bet or the refunds
+        # after it, which is how the pots are built. Without each player's ante, only one can.
         returned = [number for number, pot in enumerate(pots, start=1) if pot[2] > 0]
-        self._check(returned in ([], [len(pots)]),
+        self._check(self._each_antes() or len(returned) <= 1,
                     f"chips came back from pots {returned} of {len(pots)}, but only the last "
                     f"pot can have any")
         self._pots = [tuple(pot) for pot in pots]
@@ -443,26 +512,51 @@ class Referee:
         if index == len(self._pots) - 1:
             self._hand_over()
 
+    def _each_antes(self):
+        return self._stakes.ante > 0 and not self._stakes.big_blind_ante
+
     def _check_folded_chips_returned(self, event: PotAwarded):
         """Checks a pot paying chips back to a player who folded against why that can happen,
         from the betting rather than from the pots. Folding means facing a bigger bet than your
         own, and whoever made it put in more. So folding with more in than everyone still in
         takes a bet nobody made: the full big blind over a big blind all in for less, before
-        anyone has put in that much. The only chips put in without choosing to are the blinds,
-        so it's the small blind, the hand had no raise, and nobody else put in as much: what
-        comes back is the most anyone put in less the next most, folded players included."""
-        name, small_blind = event.winners[0], self._blinds[0]
-        self._check(name == small_blind,
-                    f"{event.amount} came back to {name}, who folded, but only the small blind, "
-                    f"{small_blind}, can fold with more in than everyone still in")
-        self._check(all(record.action != Action.RAISE for record in self._records),
-                    f"{event.amount} came back to {name}, who folded, but there was a raise, so "
-                    f"someone still in put in more")
-        most, next_most = sorted(self._put_in.values(), reverse=True)[:2]
-        self._check(event.amount == event.uncalled == most - next_most,
+        anyone has put in that much, so the hand had no raise. The only chips put in without
+        choosing to are the blinds and antes, and a big blind ante is dead money that's never
+        matched. So without each player's ante, it's the small blind, and nobody else put in as
+        much: what comes back is the most anyone put in less the next most, folded players
+        included. With each player's ante, anyone who never called or raised can fold with more
+        in than players all in for less than their ante, and each gets back what they put in
+        less the most anyone still in put in."""
+        name = event.winners[0]
+        no_raise = all(record.action != Action.RAISE for record in self._records)
+        raised = (f"{event.amount} came back to {name}, who folded, but there was a raise, so "
+                  f"someone still in put in more")
+        if not self._each_antes():
+            small_blind = self._blinds[0]
+            self._check(name == small_blind,
+                        f"{event.amount} came back to {name}, who folded, but only the small "
+                        f"blind, {small_blind}, can fold with more in than everyone still in")
+            self._check(no_raise, raised)
+            most, next_most = sorted(map(self._matched, self._seats), reverse=True)[:2]
+            self._check(event.amount == event.uncalled == most - next_most,
+                        f"{event.amount} came back to {name}, who folded, {event.uncalled} of "
+                        f"it uncalled, but the most anyone put in was {most} and the next most "
+                        f"{next_most}")
+            return
+        self._check(no_raise, raised)
+        self._check(all(record.name != name or record.action == Action.FOLD
+                        for record in self._records),
+                    f"{event.amount} came back to {name}, who folded, but they had called or "
+                    f"raised, so someone still in put in more")
+        in_hand = self._in_hand()
+        self._check(all(self._stacks_at_the_end[other] == 0 for other in in_hand),
+                    f"{event.amount} came back to {name}, who folded, but someone still in "
+                    f"wasn't all in, so had matched them")
+        most_in = max(self._put_in[other] for other in in_hand)
+        self._check(event.amount == event.uncalled == self._put_in[name] - most_in,
                     f"{event.amount} came back to {name}, who folded, {event.uncalled} of it "
-                    f"uncalled, but the most anyone put in was {most} and the next most "
-                    f"{next_most}")
+                    f"uncalled, but they put in {self._put_in[name]} and the most anyone still "
+                    f"in put in was {most_in}")
 
     def _hand_over(self):
         # Every bet was checked to be no more than the player had, and the pots paid were
@@ -474,8 +568,11 @@ class Referee:
         self.seen["side pots"] += sum(not pot.is_uncalled_bet for pot in self.last_pots) > 1
         ran_out = [name for name in self._table if name in self._start_chips
                    and self._stacks[name] == 0]
-        # Whoever started the hand with fewer chips goes out first, in a worse place.
-        self._to_bust = sorted(ran_out, key=lambda name: self._start_chips[name])
+        # Whoever started the hand with fewer chips goes out first, in a worse place. With a
+        # big blind ante, it's whoever had fewer once the ante was in, as Poker TDA Rule 22 has
+        # it.
+        self._to_bust = sorted(ran_out, key=lambda name: self._start_chips[name]
+                               - (self._dead if name == self._dead_from else 0))
         self._phase = None
         self._result = None
         self._check_history()
@@ -520,13 +617,21 @@ class Referee:
             self._check(record["match"] == self._match,
                         f"a hand history line is for match {record['match']}")
             if record["type"] == "match":
+                first = self._levels[0]
+                levels = [{"small_blind": level.small_blind, "big_blind": level.big_blind,
+                           "ante": level.ante, "big_blind_ante": level.big_blind_ante}
+                          for level in self._levels]
                 self._check((record["players"], record["small_blind"], record["big_blind"]) ==
-                            (self._table, self._small_blind, self._big_blind)
-                            and {record["starting_chips"]} == set(self._start_chips.values()),
+                            (self._table, first.small_blind, first.big_blind)
+                            and {record["starting_chips"]} == set(self._start_chips.values())
+                            and (record["format"] == 1) == self._fixed_blinds
+                            and (record["format"] == 1 or (
+                                record["levels"], record["hands_per_level"]) ==
+                                (levels, self._hands_per_level)),
                             "the hand history's match line isn't the match played")
             if record["type"] == "hand":
                 self._check((record["small_blind"], record["big_blind"]) ==
-                            (self._small_blind, self._big_blind),
+                            (self._stakes.small_blind, self._stakes.big_blind),
                             "the hand history has the wrong blinds")
             rebuilt += record_events(record)
         self._check(plain(rebuilt) == plain(events),
@@ -543,14 +648,16 @@ class Referee:
         turn = self.next_to_act()
         self._check(view.name == turn, f"{view.name} was asked to act, but it's {turn}'s turn")
         # Field by field rather than with plain, which would be slow for every decision.
+        stakes = self._stakes
         expected = {
             "hand": plain(self._cards[turn]), "chips": self._stacks[turn],
             "committed_this_round": self._round[turn], "committed_this_hand": self._put_in[turn],
             "community_cards": plain(self._board), "street": self._street,
             "pot": sum(self._put_in.values()), "current_bet": self._bet,
-            "min_raise": self._full_raise, "small_blind": self._small_blind,
-            "big_blind": self._big_blind, "seats": self._seat_views(),
-            "history": tuple(self._records), "legal": self.legal_actions(turn)}
+            "min_raise": self._full_raise, "small_blind": stakes.small_blind,
+            "big_blind": stakes.big_blind, "seats": self._seat_views(),
+            "history": tuple(self._records), "legal": self.legal_actions(turn),
+            "ante": stakes.ante, "big_blind_ante": stakes.big_blind_ante, "level": self._level}
         shown = {name: getattr(view, name) for name in expected}
         shown["hand"], shown["community_cards"] = plain(view.hand), plain(view.community_cards)
         self._check_fields(f"{turn} was shown", shown, expected)

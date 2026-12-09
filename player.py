@@ -6,6 +6,7 @@ class Player:
         self._hand: list[Card] = []
         self._committed_this_round = 0
         self._committed_this_hand = 0
+        self._ante_this_hand = 0
         self.folded = False
 
     @property
@@ -22,7 +23,13 @@ class Player:
 
     @property
     def committed_this_hand(self):
+        """Every chip the player put in this hand: their ante, blind and bets."""
         return self._committed_this_hand
+
+    @property
+    def ante_this_hand(self):
+        """How much of committed_this_hand was an ante."""
+        return self._ante_this_hand
 
     def _pay(self, amount):
         amount = min(amount, self._chips)
@@ -47,6 +54,14 @@ class Player:
     def post_blind(self, amount):
         return self._pay(amount)
 
+    def post_ante(self, amount):
+        """Puts in an ante, or all the player has if that's less, and returns how much. An ante
+        is in committed_this_hand but isn't a bet, so it's not in committed_this_round."""
+        paid = self._pay(amount)
+        self._committed_this_round -= paid
+        self._ante_this_hand += paid
+        return paid
+
     def collect(self, amount):
         self._chips += amount
 
@@ -59,5 +74,6 @@ class Player:
     def start_new_hand(self):
         self.start_new_round()
         self._committed_this_hand = 0
+        self._ante_this_hand = 0
         self.folded = False
         self._hand = []
