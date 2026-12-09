@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { fetchBots, type Bot } from './api.ts'
 import { YOU, type PlaySettings } from './protocol.ts'
 import { NO_SERVER } from './useMatch.tsx'
@@ -7,6 +7,13 @@ import { NO_SERVER } from './useMatch.tsx'
 const DEFAULT_OPPONENTS = ['tuned', 'calling', 'random']
 // A table seats 2 to 8 players, you and 1 to 7 bots.
 const MOST_OPPONENTS = 7
+// The most chips each player can start with, and the biggest blind, the same as the server takes.
+// Every chip at a full table then still adds up exactly in JavaScript.
+const MOST_CHIPS = 1_000_000_000
+
+// The boxes for numbers, and something wrong with what's in them, said about some of them.
+type Box = 'chips' | 'smallBlind' | 'bigBlind' | 'seed'
+type Problem = { text: string; boxes: Box[] }
 
 type SetupProps = { onStart: (settings: PlaySettings) => void }
 
@@ -24,6 +31,14 @@ export default function PlaySetup({ onStart }: SetupProps) {
   const [bigBlind, setBigBlind] = useState('2')
   const [seed, setSeed] = useState('')
   const seatBox = useId()
+  const problemId = useId()
+  // The controls focus can be sent to, and where to send it once the seats are drawn again,
+  // when the control it was on has gone or been turned off.
+  const numberBoxes = useRef<Partial<Record<Box, HTMLInputElement | null>>>({})
+  const botBoxes = useRef<(HTMLSelectElement | null)[]>([])
+  const removeButtons = useRef<(HTMLButtonElement | null)[]>([])
+  const addButton = useRef<HTMLButtonElement | null>(null)
+  const nextFocus = useRef<(() => HTMLElement | null) | null>(null)
 
   useEffect(() => {
     // Drops the answer if the page has gone by the time it comes.
@@ -44,36 +59,85 @@ export default function PlaySetup({ onStart }: SetupProps) {
     }
   }, [])
 
+  // Once the seats are drawn again, sends focus where the change to them said to.
+  useEffect(() => {
+    nextFocus.current?.()?.focus()
+    nextFocus.current = null
+  })
+
   const settings = {
-    chips: wholeNumber(chips, 1),
-    small_blind: wholeNumber(smallBlind, 1),
-    big_blind: wholeNumber(bigBlind, 1),
-    seed: seed.trim() === '' ? undefined : wholeNumber(seed, 0),
+    chips: wholeNumber(chips, 1, MOST_CHIPS),
+    small_blind: wholeNumber(smallBlind, 1, MOST_CHIPS),
+    big_blind: wholeNumber(bigBlind, 1, MOST_CHIPS),
+    seed: seed.trim() === '' ? undefined : wholeNumber(seed, 0, Number.MAX_SAFE_INTEGER),
   }
+  const most = MOST_CHIPS.toLocaleString('en')
   const problems = [
-    settings.chips === null && 'Chips must be a whole number, 1 or more.',
-    settings.small_blind === null && 'The small blind must be a whole number, 1 or more.',
-    settings.big_blind === null && 'The big blind must be a whole number, 1 or more.',
+    settings.chips === null && {
+      text: `Chips: a whole number from 1 to ${most}.`,
+      boxes: ['chips'],
+    },
+    settings.small_blind === null && {
+      text: `Small blind: a whole number from 1 to ${most}.`,
+      boxes: ['smallBlind'],
+    },
+    settings.big_blind === null && {
+      text: `Big blind: a whole number from 1 to ${most}.`,
+      boxes: ['bigBlind'],
+    },
     settings.small_blind !== null &&
       settings.big_blind !== null &&
-      settings.small_blind > settings.big_blind &&
-      "The small blind can't be more than the big blind.",
-    settings.seed === null && 'The seed must be a whole number, 0 or more, or left empty.',
-  ].filter((problem) => problem !== false)
+      settings.small_blind > settings.big_blind && {
+        text: "The small blind can't be more than the big blind.",
+        boxes: ['smallBlind', 'bigBlind'],
+      },
+    settings.seed === null && {
+      text: 'Seed: a whole number from 0 up, or left empty.',
+      boxes: ['seed'],
+    },
+  ].filter((problem): problem is Problem => problem !== false)
+  // The problems said about a box, by the ids of their lines in the list.
+  const problemsWith = (box: Box) =>
+    problems.flatMap((problem, index) =>
+      problem.boxes.includes(box) ? [`${problemId}-${index}`] : [],
+    )
+  const numberBox = (box: Box) => ({
+    problems: problemsWith(box),
+    inputRef: (input: HTMLInputElement | null) => {
+      numberBoxes.current[box] = input
+    },
+  })
 
   function remove(at: number) {
+    const left = opponents.length - 1
     setOpponents(opponents.filter((_, index) => index !== at))
     // Everyone else keeps their place around you, so a bot going from in front of you moves you
     // up a seat.
     if (at < seat - 1) setSeat(seat - 1)
+    // Focus goes on to the next bot's Remove button, or to adding one when there's no next bot or
+    // the last one can't be removed.
+    nextFocus.current = () =>
+      left > 1 && at < left ? removeButtons.current[at] : addButton.current
+  }
+
+  function add(bot: string) {
+    setOpponents([...opponents, bot])
+    // Adding the last bot there's room for turns this button off, so focus goes to choosing it.
+    if (opponents.length + 1 === MOST_OPPONENTS) {
+      nextFocus.current = () => botBoxes.current[opponents.length]
+    }
   }
 
   function start(event: FormEvent) {
     event.preventDefault()
-    const { chips, small_blind, big_blind, seed } = settings
-    if (problems.length > 0 || chips === null || small_blind === null || big_blind === null) {
+    if (problems.length > 0) {
+      // Takes you to the first box to put right, which says what's wrong with it.
+      numberBoxes.current[problems[0].boxes[0]]?.focus()
       return
     }
+    // Always there when there are no problems, which the type checker can't tell.
+    const { chips, small_blind, big_blind, seed } = settings
+    if (chips === null || small_blind === null || big_blind === null) return
     onStart({
       opponents,
       seat,
@@ -97,7 +161,8 @@ export default function PlaySetup({ onStart }: SetupProps) {
         )}
       </header>
       {bots && (
-        <form className="play-setup" aria-label="Your game" onSubmit={start}>
+        // The form checks its own numbers, and says what's wrong in words, not the browser's.
+        <form className="play-setup" aria-label="Your game" noValidate onSubmit={start}>
           <fieldset className="setup-panel">
             <legend>Seats</legend>
             <p className="setup-hint">
@@ -119,6 +184,9 @@ export default function PlaySetup({ onStart }: SetupProps) {
                 return (
                   <li key={number}>
                     <select
+                      ref={(select) => {
+                        botBoxes.current[at] = select
+                      }}
                       aria-label={`Seat ${number}`}
                       value={opponents[at]}
                       onChange={(event) => setOpponents(opponents.with(at, event.target.value))}
@@ -131,6 +199,9 @@ export default function PlaySetup({ onStart }: SetupProps) {
                     </select>
                     <span className="setup-description">{bot?.description}</span>
                     <button
+                      ref={(button) => {
+                        removeButtons.current[at] = button
+                      }}
                       type="button"
                       className="setup-quiet"
                       aria-label={`Remove seat ${number}`}
@@ -145,10 +216,11 @@ export default function PlaySetup({ onStart }: SetupProps) {
             </ol>
             <div className="setup-row">
               <button
+                ref={addButton}
                 type="button"
                 className="setup-quiet"
                 disabled={opponents.length === MOST_OPPONENTS}
-                onClick={() => setOpponents([...opponents, bots[0].name])}
+                onClick={() => add(bots[0].name)}
               >
                 Add an opponent
               </button>
@@ -170,28 +242,53 @@ export default function PlaySetup({ onStart }: SetupProps) {
           </fieldset>
           <fieldset className="setup-panel setup-numbers">
             <legend>Chips</legend>
-            <NumberBox label="Chips each" least={1} value={chips} onChange={setChips} />
+            <NumberBox
+              label="Chips each"
+              least={1}
+              most={MOST_CHIPS}
+              value={chips}
+              onChange={setChips}
+              {...numberBox('chips')}
+            />
             <div className="setup-pair">
               <NumberBox
                 label="Small blind"
                 least={1}
+                most={MOST_CHIPS}
                 value={smallBlind}
                 onChange={setSmallBlind}
+                {...numberBox('smallBlind')}
               />
-              <NumberBox label="Big blind" least={1} value={bigBlind} onChange={setBigBlind} />
+              <NumberBox
+                label="Big blind"
+                least={1}
+                most={MOST_CHIPS}
+                value={bigBlind}
+                onChange={setBigBlind}
+                {...numberBox('bigBlind')}
+              />
             </div>
-            <NumberBox label="Seed" least={0} value={seed} onChange={setSeed} placeholder="Any" />
+            <NumberBox
+              label="Seed"
+              least={0}
+              value={seed}
+              onChange={setSeed}
+              placeholder="Any"
+              {...numberBox('seed')}
+            />
             <p className="setup-hint">The same seed and the same moves play the same game again.</p>
             {problems.length > 0 && (
               <ul className="setup-problems" aria-label="Problems">
-                {problems.map((problem) => (
-                  <li key={problem}>{problem}</li>
+                {problems.map((problem, index) => (
+                  <li key={problem.text} id={`${problemId}-${index}`}>
+                    {problem.text}
+                  </li>
                 ))}
               </ul>
             )}
-            <button type="submit" disabled={problems.length > 0}>
-              Start the game
-            </button>
+            {/* Never turned off, so it can always be reached, and pressing it with something
+                wrong takes you to it. */}
+            <button type="submit">Start the game</button>
           </fieldset>
         </form>
       )}
@@ -202,34 +299,54 @@ export default function PlaySetup({ onStart }: SetupProps) {
 type NumberBoxProps = {
   label: string
   least: number
+  most?: number
   value: string
   onChange: (value: string) => void
   placeholder?: string
+  // The ids of what's said to be wrong with it, if anything.
+  problems: string[]
+  inputRef: (input: HTMLInputElement | null) => void
 }
 
-// A box for a whole number, with its label above it.
-function NumberBox({ label, least, value, onChange, placeholder }: NumberBoxProps) {
+// A box for a whole number, with its label above it. A box with something wrong is marked so,
+// and described by what's wrong.
+function NumberBox({
+  label,
+  least,
+  most,
+  value,
+  onChange,
+  placeholder,
+  problems,
+  inputRef,
+}: NumberBoxProps) {
   const id = useId()
   return (
     <div className="setup-field">
       <label htmlFor={id}>{label}</label>
       <input
+        ref={inputRef}
         id={id}
         type="number"
         min={least}
+        max={most}
         step={1}
         placeholder={placeholder}
         value={value}
+        aria-invalid={problems.length > 0 || undefined}
+        aria-describedby={problems.length > 0 ? problems.join(' ') : undefined}
         onChange={(event) => onChange(event.target.value)}
       />
     </div>
   )
 }
 
-// What's typed in a box as a whole number of at least least, or null when it isn't one.
-function wholeNumber(text: string, least: number) {
+// What's typed in a box as a whole number from least to most, or null when it isn't one.
+function wholeNumber(text: string, least: number, most: number) {
   const number = Number(text)
-  return text.trim() !== '' && Number.isSafeInteger(number) && number >= least ? number : null
+  return text.trim() !== '' && Number.isSafeInteger(number) && number >= least && number <= most
+    ? number
+    : null
 }
 
 // A bot's name as the table shows it, like "Tuned".

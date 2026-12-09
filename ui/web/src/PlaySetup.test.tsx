@@ -38,6 +38,24 @@ const click = (name: string) => fireEvent.click(screen.getByRole('button', { nam
 const type = (name: string, value: string) =>
   fireEvent.change(screen.getByRole('spinbutton', { name }), { target: { value } })
 const start = () => click('Start the game')
+// Presses a button the way the keyboard does, with focus on it.
+function press(name: string) {
+  const button = screen.getByRole('button', { name })
+  button.focus()
+  fireEvent.click(button)
+}
+const NUMBER_BOXES = ['Chips each', 'Small blind', 'Big blind', 'Seed']
+const numberBox = (name: string) => screen.getByRole('spinbutton', { name })
+// Whether a box is marked as wrong, and what's said to be wrong with it, from what it's
+// described by.
+const marked = (name: string) => {
+  const box = numberBox(name)
+  const said = (box.getAttribute('aria-describedby') ?? '')
+    .split(' ')
+    .filter(Boolean)
+    .map((id) => document.getElementById(id)?.textContent)
+  return [box.getAttribute('aria-invalid') === 'true', said.join(' ')]
+}
 const problems = () => {
   const list = screen.queryByRole('list', { name: 'Problems' })
   return list
@@ -73,7 +91,7 @@ test('only offers the usual bots the server has, or else the first it has', asyn
   await setUp(BOTS.slice(0, 3))
   expect(seats()).toEqual(['You', 'calling', 'random'])
   cleanup()
-  const onStart = await setUp(BOTS.slice(2))
+  await setUp(BOTS.slice(2))
   expect(seats()).toEqual(['You', 'tuned'])
   cleanup()
   await setUp([
@@ -81,7 +99,6 @@ test('only offers the usual bots the server has, or else the first it has', asyn
     ...BOTS.slice(2, 3),
   ])
   expect(seats()).toEqual(['You', 'tight'])
-  expect(onStart).not.toHaveBeenCalled()
 })
 
 test("each seat's bot can be changed or removed, and more added, for 1 to 7 opponents", async () => {
@@ -159,37 +176,109 @@ test('the chips, blinds and seed typed in go to the game', async () => {
   )
 })
 
-test("says what's wrong with the numbers, and won't start until it's put right", async () => {
+test("says what's wrong by each box, and starting takes you to the first to put right", async () => {
   const onStart = await setUp()
-  const startButton = screen.getByRole('button', { name: 'Start the game' })
   expect(problems()).toEqual([])
+  for (const name of NUMBER_BOXES) expect(marked(name)).toEqual([false, ''])
   type('Chips each', '0')
   type('Small blind', '')
   type('Big blind', '2.5')
   type('Seed', '-1')
   expect(problems()).toEqual([
-    'Chips must be a whole number, 1 or more.',
-    'The small blind must be a whole number, 1 or more.',
-    'The big blind must be a whole number, 1 or more.',
-    'The seed must be a whole number, 0 or more, or left empty.',
+    'Chips: a whole number from 1 to 1,000,000,000.',
+    'Small blind: a whole number from 1 to 1,000,000,000.',
+    'Big blind: a whole number from 1 to 1,000,000,000.',
+    'Seed: a whole number from 0 up, or left empty.',
   ])
-  expect(startButton).toHaveProperty('disabled', true)
-  fireEvent.submit(screen.getByRole('form', { name: 'Your game' }))
+  // Each box is marked as wrong, and described by what's wrong with it.
+  expect(NUMBER_BOXES.map(marked)).toEqual(problems().map((problem) => [true, problem]))
+  // Starting can't go ahead, so it takes you to the first box to put right, which says why.
+  start()
   expect(onStart).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(numberBox('Chips each'))
   type('Chips each', '50')
+  expect(marked('Chips each')).toEqual([false, ''])
+  start()
+  expect(document.activeElement).toBe(numberBox('Small blind'))
   type('Small blind', '3')
   type('Big blind', '2')
   type('Seed', '')
-  expect(problems()).toEqual(["The small blind can't be more than the big blind."])
-  fireEvent.submit(screen.getByRole('form', { name: 'Your game' }))
+  // Blinds the wrong way round are wrong in both boxes.
+  const wrongWayRound = "The small blind can't be more than the big blind."
+  expect(problems()).toEqual([wrongWayRound])
+  expect(NUMBER_BOXES.map(marked)).toEqual([
+    [false, ''],
+    [true, wrongWayRound],
+    [true, wrongWayRound],
+    [false, ''],
+  ])
+  numberBox('Seed').focus()
+  start()
   expect(onStart).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(numberBox('Small blind'))
   type('Big blind', '3')
   expect(problems()).toEqual([])
+  for (const name of NUMBER_BOXES) expect(marked(name)).toEqual([false, ''])
   start()
   expect(onStart).toHaveBeenCalledWith(
     expect.objectContaining({ chips: 50, small_blind: 3, big_blind: 3 }),
   )
   expect(onStart.mock.calls[0][0]).not.toHaveProperty('seed')
+})
+
+test('chips and blinds go up to a billion, the most the server takes', async () => {
+  const onStart = await setUp()
+  type('Chips each', '1000000001')
+  type('Small blind', '1000000000')
+  type('Big blind', '1000000001')
+  expect(problems()).toEqual([
+    'Chips: a whole number from 1 to 1,000,000,000.',
+    'Big blind: a whole number from 1 to 1,000,000,000.',
+  ])
+  type('Chips each', '1000000000')
+  type('Big blind', '1000000000')
+  expect(problems()).toEqual([])
+  start()
+  expect(onStart).toHaveBeenCalledWith(
+    expect.objectContaining({
+      chips: 1_000_000_000,
+      small_blind: 1_000_000_000,
+      big_blind: 1_000_000_000,
+    }),
+  )
+})
+
+test('taking a bot away moves focus on to the next bot, or else to adding one', async () => {
+  await setUp()
+  const yourSeat = screen.getByRole('combobox', { name: 'Your seat' })
+  const addButton = screen.getByRole('button', { name: 'Add an opponent' })
+  fireEvent.change(yourSeat, { target: { value: '2' } })
+  expect(seats()).toEqual(['tuned', 'You', 'calling', 'random'])
+  // Seat 1 becomes yours, so its button goes, and focus moves to the next bot's.
+  press('Remove seat 1')
+  expect(seats()).toEqual(['You', 'calling', 'random'])
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Remove seat 2' }))
+  // With no bot after it, focus goes to adding one.
+  press('Remove seat 3')
+  expect(seats()).toEqual(['You', 'calling'])
+  expect(document.activeElement).toBe(addButton)
+  // And when the bot left can't be taken away, from you in seat 3 of 3.
+  click('Add an opponent')
+  fireEvent.change(yourSeat, { target: { value: '3' } })
+  expect(seats()).toEqual(['calling', 'random', 'You'])
+  press('Remove seat 1')
+  expect(seats()).toEqual(['random', 'You'])
+  expect(document.activeElement).toBe(addButton)
+})
+
+test('adding the last bot there is room for moves focus on to choosing it', async () => {
+  await setUp()
+  const addButton = screen.getByRole('button', { name: 'Add an opponent' })
+  for (let added = 0; added < 3; added++) press('Add an opponent')
+  expect(document.activeElement).toBe(addButton)
+  press('Add an opponent')
+  expect(addButton).toHaveProperty('disabled', true)
+  expect(document.activeElement).toBe(seatBox(8))
 })
 
 test.each([

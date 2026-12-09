@@ -73,7 +73,7 @@ http://127.0.0.1:8000/play first asks what game you want. It starts out as you i
 - Set the chips everyone starts with, and the blinds.
 - Give a seed. The same seed, settings and moves play the same game again. Leave it empty for a different game each time.
 
-A number that won't work, like a small blind bigger than the big blind, is listed under the boxes, and **Start the game** waits until it's put right. Once the game starts you sit at the bottom of the table as **You**, whichever seat you chose, with the others round from you in seat order. The game's seed shows above the table, to play it again. Reload the page to set up another game.
+Chips and blinds go up to 1,000,000,000. A number that won't work, like a small blind bigger than the big blind, is listed under the boxes, and its box is marked. Pressing **Start the game** then takes you to the first box to put right instead of starting. Once the game starts you sit at the bottom of the table as **You**, whichever seat you chose, with the others round from you in seat order. The game's seed shows above the table, to play it again. Reload the page to set up another game.
 
 The bots' moves play back at the same pace as watching, and the same playback buttons work here. The bots' cards are face down, and only turn over if they're still in at the showdown. A bot that folds, or wins when everyone else folds, never shows its cards. When it's your turn, the line above the table says so and buttons below it offer your moves:
 

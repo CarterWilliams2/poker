@@ -78,12 +78,13 @@ def play(choose=caller, **settings):
 @pytest.fixture(scope="module")
 def games():
     """Games at every table size, short and deep stacks, with every way of playing, from every
-    seat."""
+    seat: each size has 24 games, which go round the seats in turn."""
     simple_bots = ["random", "calling", "aggressive", "random", "calling", "random", "random"]
+    ways = [(choose, chips, seed) for choose in (caller, folder, every_third_hand_folds, raiser)
+            for chips in (4, 20) for seed in range(3)]
     found = [play(choose, opponents=simple_bots[:size], chips=chips, seed=seed,
-                  seat=1 + (seed + size) % (size + 1))
-             for choose in (caller, folder, every_third_hand_folds, raiser)
-             for size in range(1, 8) for chips in (4, 20) for seed in range(3)]
+                  seat=1 + at % (size + 1))
+             for size in range(1, 8) for at, (choose, chips, seed) in enumerate(ways)]
     found += [play(choose, opponents=[bot, "random"], chips=30, seed=seed)
               for choose in (caller, raiser) for bot in AGENTS for seed in range(2)]
     return found
@@ -206,15 +207,16 @@ def reported_game(messages):
             "standings": [entry["name"] for entry in messages[-1]["standings"]]}
 
 
-# Many seeded games, against short and deep stacks, with every way of playing, and you in each
-# seat in turn.
-HIDDEN_CARD_GAMES = [(choose, opponents, chips, seed, 1 + seed % (len(opponents) + 1))
-                     for choose in (caller, folder, every_third_hand_folds, raiser)
+# Many seeded games, against short and deep stacks, with every way of playing. Each table has 24
+# games, which go round its seats in turn, so you sit in every one.
+HIDDEN_CARD_WAYS = [(choose, seed) for choose in (caller, folder, every_third_hand_folds, raiser)
+                    for seed in range(6)]
+HIDDEN_CARD_GAMES = [(choose, opponents, chips, seed, 1 + at % (len(opponents) + 1))
                      for opponents, chips in ((["random", "calling"], 10),
                                               (["aggressive", "random", "calling"], 20),
                                               (["random", "random", "random", "calling",
                                                 "aggressive", "random", "calling"], 30))
-                     for seed in range(6)]
+                     for at, (choose, seed) in enumerate(HIDDEN_CARD_WAYS)]
 
 
 def test_a_bots_cards_are_only_ever_sent_once_the_engine_shows_them_down():
@@ -612,6 +614,8 @@ def test_a_message_that_is_not_a_move_gets_an_error_without_ending_the_game(addr
      "opponents: there's no bot called 'wizard', choose from aggressive"),
     ('{"type": "start", "bots": ["random"]}', "bots: Extra inputs"),
     ('{"type": "start", "chips": 0}', "chips"),
+    ('{"type": "start", "chips": 1000000001}',
+     "chips: Input should be less than or equal to 1000000000"),
     ('{"type": "start", "seat": 0}', "seat: Input should be greater than or equal to 1"),
     ('{"type": "start", "seat": "2"}', "seat: Input should be a valid integer"),
     ('{"type": "start", "opponents": ["random"], "seat": 3}', "seat: there are only 2 seats"),

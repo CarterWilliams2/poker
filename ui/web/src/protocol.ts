@@ -1,6 +1,6 @@
 // The server's messages, as ui/PROTOCOL.md describes them.
 
-// The person playing, in the first seat at /ws/play.
+// The person playing at /ws/play, in whichever seat they chose.
 export const YOU = 'You'
 
 export type SeatState = {

@@ -21,8 +21,8 @@ The server sends each message as soon as it happens, so a whole match can arrive
 | Field | Default | Meaning |
 |---|---|---|
 | `bots` | One of each, up to 8 | The bot in each seat, 2 to 8 of them, by their names in the engine's `simulate.AGENTS`. |
-| `chips` | 100 | Each player's starting stack. |
-| `small_blind`, `big_blind` | 1, 2 | The blinds, at least 1 each, and the small blind can't be more than the big blind. |
+| `chips` | 100 | Each player's starting stack, at most 1,000,000,000, so that every chip at a full table adds up exactly in JavaScript. |
+| `small_blind`, `big_blind` | 1, 2 | The blinds, from 1 to 1,000,000,000 each, and the small blind can't be more than the big blind. |
 | `seed` | Picked by the server | The same `start` with the same `seed` gets exactly the same messages. |
 | `max_hands` | 1000 | Ends the match after this many hands, in case nobody has all the chips by then. |
 

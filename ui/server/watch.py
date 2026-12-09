@@ -9,6 +9,11 @@ from server.engine import (AGENTS, MAX_PLAYERS, MIN_PLAYERS, Match, PotAwarded, 
 # How many cards are on the board once each street has been dealt.
 BOARD_SIZES = {"flop": 3, "turn": 4, "river": 5}
 
+# The most chips a player can start with, and the biggest blind. The web app reads every number
+# as a JavaScript one, which only holds whole numbers exactly up to 2 ** 53, so every chip at a
+# full table has to add up to less than that. The web app's setup form has the same limit.
+MOST_CHIPS = 1_000_000_000
+
 class TableSettings(BaseModel):
     """What every start message can choose, watching or playing. ui/PROTOCOL.md describes each
     field."""
@@ -16,9 +21,9 @@ class TableSettings(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     type: Literal["start"]
-    chips: int = Field(default=100, ge=1)
-    small_blind: int = Field(default=1, ge=1)
-    big_blind: int = Field(default=2, ge=1)
+    chips: int = Field(default=100, ge=1, le=MOST_CHIPS)
+    small_blind: int = Field(default=1, ge=1, le=MOST_CHIPS)
+    big_blind: int = Field(default=2, ge=1, le=MOST_CHIPS)
     seed: int | None = None
 
     @model_validator(mode="after")
