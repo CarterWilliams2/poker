@@ -161,8 +161,7 @@ export default function PlaySetup({ onStart }: SetupProps) {
         )}
       </header>
       {bots && (
-        // The form checks its own numbers, and says what's wrong in words, not the browser's.
-        <form className="play-setup" aria-label="Your game" noValidate onSubmit={start}>
+        <form className="play-setup" aria-label="Your game" onSubmit={start}>
           <fieldset className="setup-panel">
             <legend>Seats</legend>
             <p className="setup-hint">
@@ -244,8 +243,6 @@ export default function PlaySetup({ onStart }: SetupProps) {
             <legend>Chips</legend>
             <NumberBox
               label="Chips each"
-              least={1}
-              most={MOST_CHIPS}
               value={chips}
               onChange={setChips}
               {...numberBox('chips')}
@@ -253,16 +250,12 @@ export default function PlaySetup({ onStart }: SetupProps) {
             <div className="setup-pair">
               <NumberBox
                 label="Small blind"
-                least={1}
-                most={MOST_CHIPS}
                 value={smallBlind}
                 onChange={setSmallBlind}
                 {...numberBox('smallBlind')}
               />
               <NumberBox
                 label="Big blind"
-                least={1}
-                most={MOST_CHIPS}
                 value={bigBlind}
                 onChange={setBigBlind}
                 {...numberBox('bigBlind')}
@@ -270,7 +263,6 @@ export default function PlaySetup({ onStart }: SetupProps) {
             </div>
             <NumberBox
               label="Seed"
-              least={0}
               value={seed}
               onChange={setSeed}
               placeholder="Any"
@@ -298,8 +290,6 @@ export default function PlaySetup({ onStart }: SetupProps) {
 
 type NumberBoxProps = {
   label: string
-  least: number
-  most?: number
   value: string
   onChange: (value: string) => void
   placeholder?: string
@@ -309,17 +299,9 @@ type NumberBoxProps = {
 }
 
 // A box for a whole number, with its label above it. A box with something wrong is marked so,
-// and described by what's wrong.
-function NumberBox({
-  label,
-  least,
-  most,
-  value,
-  onChange,
-  placeholder,
-  problems,
-  inputRef,
-}: NumberBoxProps) {
+// and described by what's wrong. It's a text box, which keeps whatever is typed: a number box
+// hands over text it can't read, like 5e, as nothing at all, which for the seed means any.
+function NumberBox({ label, value, onChange, placeholder, problems, inputRef }: NumberBoxProps) {
   const id = useId()
   return (
     <div className="setup-field">
@@ -327,10 +309,9 @@ function NumberBox({
       <input
         ref={inputRef}
         id={id}
-        type="number"
-        min={least}
-        max={most}
-        step={1}
+        type="text"
+        inputMode="numeric"
+        autoComplete="off"
         placeholder={placeholder}
         value={value}
         aria-invalid={problems.length > 0 || undefined}
@@ -341,12 +322,12 @@ function NumberBox({
   )
 }
 
-// What's typed in a box as a whole number from least to most, or null when it isn't one.
+// What's typed in a box as a whole number from least to most, or null when it isn't one. Only
+// digits count, so 1e3, 0x10 and 2.0 don't.
 function wholeNumber(text: string, least: number, most: number) {
+  if (!/^\d+$/.test(text.trim())) return null
   const number = Number(text)
-  return text.trim() !== '' && Number.isSafeInteger(number) && number >= least && number <= most
-    ? number
-    : null
+  return Number.isSafeInteger(number) && number >= least && number <= most ? number : null
 }
 
 // A bot's name as the table shows it, like "Tuned".

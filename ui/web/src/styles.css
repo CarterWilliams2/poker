@@ -611,6 +611,12 @@ code {
   min-width: 0;
 }
 
+/* A box with something wrong with it gets a ring, drawn as a shadow so that the focus ring still
+   shows over it. */
+.play-setup input[aria-invalid='true'] {
+  box-shadow: 0 0 0 0.2rem #ff8a80;
+}
+
 /* The blinds side by side. */
 .setup-pair {
   display: grid;

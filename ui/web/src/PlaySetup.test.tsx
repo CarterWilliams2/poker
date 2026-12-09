@@ -36,7 +36,7 @@ const seatBox = (number: number) =>
   screen.getByRole<HTMLSelectElement>('combobox', { name: `Seat ${number}` })
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
 const type = (name: string, value: string) =>
-  fireEvent.change(screen.getByRole('spinbutton', { name }), { target: { value } })
+  fireEvent.change(screen.getByRole('textbox', { name }), { target: { value } })
 const start = () => click('Start the game')
 // Presses a button the way the keyboard does, with focus on it.
 function press(name: string) {
@@ -45,7 +45,7 @@ function press(name: string) {
   fireEvent.click(button)
 }
 const NUMBER_BOXES = ['Chips each', 'Small blind', 'Big blind', 'Seed']
-const numberBox = (name: string) => screen.getByRole('spinbutton', { name })
+const numberBox = (name: string) => screen.getByRole('textbox', { name })
 // Whether a box is marked as wrong, and what's said to be wrong with it, from what it's
 // described by.
 const marked = (name: string) => {
@@ -224,6 +224,25 @@ test("says what's wrong by each box, and starting takes you to the first to put 
     expect.objectContaining({ chips: 50, small_blind: 3, big_blind: 3 }),
   )
   expect(onStart.mock.calls[0][0]).not.toHaveProperty('seed')
+})
+
+test("text that isn't a whole number is wrong, and never taken for an empty seed", async () => {
+  const onStart = await setUp()
+  for (const text of ['5e', '1-2', 'seven', '1e3', '0x10', '2.0', '-1']) {
+    type('Seed', text)
+    expect(numberBox('Seed')).toHaveProperty('value', text)
+    expect(problems()).toEqual(['Seed: a whole number from 0 up, or left empty.'])
+    expect(marked('Seed')).toEqual([true, 'Seed: a whole number from 0 up, or left empty.'])
+  }
+  start()
+  expect(onStart).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(numberBox('Seed'))
+  type('Chips each', '1e3')
+  expect(problems()[0]).toBe('Chips: a whole number from 1 to 1,000,000,000.')
+  type('Chips each', ' 1000 ')
+  type('Seed', '0')
+  start()
+  expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ chips: 1000, seed: 0 }))
 })
 
 test('chips and blinds go up to a billion, the most the server takes', async () => {
