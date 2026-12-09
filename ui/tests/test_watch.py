@@ -495,8 +495,8 @@ def test_a_folded_small_blind_gets_back_what_a_short_big_blind_cant_win():
     """Two hands with blinds of 5 and 10, reported by the server's reporter. The first leaves A
     with 3 chips: A calls 10 on the button, B folds in the small blind, and C, the big blind,
     raises all-in and A folds. In the second, A is the big blind, all-in for 3, and B on the button
-    and C in the small blind fold. A can only win 3 from each of them, so C gets back the other 2
-    of their 5."""
+    and C in the small blind fold. B put nothing in, and A can only win 3 from C, so C gets back
+    the other 2 of their 5."""
     messages = []
     seats = [("A", scripted("call", "fold")), ("B", scripted("fold", "fold")),
              ("C", scripted("all-in", "fold"))]
@@ -518,8 +518,8 @@ def test_a_folded_small_blind_gets_back_what_a_short_big_blind_cant_win():
     assert returned["table"]["pot"] == 6
     assert [s for s in returned["table"]["seats"] if s["name"] != "C"] == [
         s for s in folded["table"]["seats"] if s["name"] != "C"]
-    # Then the big blind wins the rest, 3 from each of them. It's the only pot, so nothing is left
-    # in the middle after it, and the web app doesn't call it the main pot.
+    # Then the big blind wins the rest: its own 3 and 3 of C's. It's the only pot, so nothing is
+    # left in the middle after it, and the web app doesn't call it the main pot.
     assert (pot["amount"], pot["winners"], pot["shares"]) == (6, ["A"], [6])
     assert pot["table"]["pot"] == 0
     assert [(seat["chips"], seat["bet"]) for seat in pot["table"]["seats"]] == [
