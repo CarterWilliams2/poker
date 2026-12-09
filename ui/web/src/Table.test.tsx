@@ -1,7 +1,8 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, test } from 'vitest'
 import { cardName } from './cards.ts'
-import type { Payout } from './events.ts'
+import SHORT_BIG_BLIND from '../../fixtures/short-big-blind.json'
+import { payoutAt, type Payout } from './events.ts'
 import type { SeatState, TableMessage, TableState } from './protocol.ts'
 import Table from './Table.tsx'
 
@@ -253,6 +254,21 @@ test('a bet going back slides back to its player, who is not shown winning anyth
   expect(document.querySelectorAll('.winning, .bet.paid')).toHaveLength(0)
   // What's still in front of them stays there.
   expect(betIn(seatOf('Random 2'))).toBe('2')
+})
+
+test('a small blind who folded gets chips back too', () => {
+  // Everyone folds to a big blind all-in for 3, who can't win the other 2 of the small blind's 5.
+  const messages = SHORT_BIG_BLIND as TableMessage[]
+  const index = messages.findIndex(({ type }) => type === 'returned')
+  render(<Table table={messages[index].table} payout={payoutAt(messages, index)} />)
+  expect(screen.getByText('Random 3 gets back 2 that nobody called').className).toBe('payout')
+  const smallBlind = seatOf('Random 3')
+  expect(cardsIn(smallBlind)).toEqual([])
+  expect(smallBlind.querySelector('.bet.returning')!.textContent).toBe('2')
+  expect([stackIn(smallBlind), betIn(smallBlind)]).toEqual(['33', '3'])
+  expect([stackIn(seatOf('Random 1')), betIn(seatOf('Random 1'))]).toEqual(['0', '3'])
+  expect(potOnTable()).toBe(0)
+  expect(document.querySelectorAll('.winning, .bet.paid')).toHaveLength(0)
 })
 
 test('nothing is paid out without a payout', () => {

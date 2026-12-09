@@ -11,6 +11,7 @@ const SPLIT_POT = SAMPLES['../../fixtures/split-pot.json']
 const HEADS_UP = SAMPLES['../../fixtures/heads-up.json']
 const SIX_SEATS = SAMPLES['../../fixtures/six-seats.json']
 const PLAYING = SAMPLES['../../fixtures/playing.json']
+const SHORT_BIG_BLIND = SAMPLES['../../fixtures/short-big-blind.json']
 
 // Each street as its name and lines, with each line as "name text cards, hand: pot".
 function written(log: HandLog | null) {
@@ -94,6 +95,20 @@ test('each pot is won and named, and the players who run out are listed', () => 
     'Calling 3 wins 2 from side pot 1: 0',
     'Random 2 is out, in 3rd place: 0',
     'Random 1 is out, in 2nd place: 0',
+  ])
+})
+
+test('a small blind who folds to a big blind all-in for less gets back what it cannot match', () => {
+  expect(written(handLog(SHORT_BIG_BLIND, SHORT_BIG_BLIND.length - 2))).toEqual([
+    [
+      'preflop',
+      'Random 3 posts a small blind of 5: 5',
+      'Random 1 posts a big blind of 3: 8',
+      'Random 2 folds: 8',
+      'Random 3 folds: 8',
+      'Random 3 gets back 2 that nobody called: 6',
+      'Random 1 wins 6: 0',
+    ],
   ])
 })
 

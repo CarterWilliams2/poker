@@ -66,9 +66,24 @@ def test_the_full_table_sample_gives_back_a_bet_before_dealing_the_rest_of_the_b
     assert max(len(message.get("hands", [])) for message in messages) >= 6
 
 
+def test_the_short_big_blind_sample_gives_a_folded_small_blind_chips_back_before_the_pot():
+    messages = sample("short-big-blind")
+    (index,) = [index for index, message in enumerate(messages)
+                if message["type"] == "returned"]
+    returned, pot = messages[index:index + 2]
+    table = returned["table"]
+    assert (table["small_blind"], returned["amount"]) == (returned["name"], 2)
+    assert next(seat for seat in table["seats"] if seat["name"] == returned["name"])["folded"]
+    big_blind = next(seat for seat in table["seats"] if seat["name"] == table["big_blind"])
+    assert (big_blind["chips"], big_blind["bet"]) == (0, 3)
+    # The big blind wins the rest, in the only pot.
+    assert (pot["type"], pot["winners"], pot["amount"], pot["table"]["pot"]) == (
+        "pot", [table["big_blind"]], 6, 0)
+
+
 def test_there_is_a_sample_for_every_table_size():
-    sizes = [len(sample(name)[0]["table"]["seats"]) for name in SAMPLES]
-    assert sorted(sizes) == list(range(MIN_PLAYERS, MAX_PLAYERS + 1))
+    sizes = {len(sample(name)[0]["table"]["seats"]) for name in SAMPLES}
+    assert sizes == set(range(MIN_PLAYERS, MAX_PLAYERS + 1))
 
 
 # The most crowded the table gets, so the review page has to fit all of it in at every size.

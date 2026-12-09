@@ -11,6 +11,7 @@ const SPLIT_POT = SAMPLES['../../fixtures/split-pot.json']
 const HEADS_UP = SAMPLES['../../fixtures/heads-up.json']
 const FULL_TABLE = SAMPLES['../../fixtures/full-table.json']
 const PLAYING = SAMPLES['../../fixtures/playing.json']
+const SHORT_BIG_BLIND = SAMPLES['../../fixtures/short-big-blind.json']
 
 // What describeAction says for messages[index] in a sample, which has to be an action.
 function said(messages: TableMessage[], index: number) {
@@ -250,6 +251,22 @@ test('a bet nobody called goes back with nobody winning it', () => {
     winners: [],
     best: [],
   })
+})
+
+test('a small blind who folded gets back what a big blind all-in for less cannot match', () => {
+  const index = SHORT_BIG_BLIND.findIndex(({ type }) => type === 'returned')
+  const smallBlind = SHORT_BIG_BLIND[index].table.seats.find(({ name }) => name === 'Random 3')!
+  expect(smallBlind.folded).toBe(true)
+  expect(payoutAt(SHORT_BIG_BLIND, index)).toEqual({
+    id: index,
+    caption: 'Random 3 gets back 2 that nobody called',
+    chips: { 'Random 3': 2 },
+    winners: [],
+    best: [],
+  })
+  expect(sweptBets(SHORT_BIG_BLIND, index)).toEqual({})
+  // The big blind wins the rest, all 6 left in the middle, so it isn't called the main pot.
+  expect(payoutAt(SHORT_BIG_BLIND, index + 1)!.caption).toBe('Random 1 wins 6')
 })
 
 test('a pot won with everyone else folded has no cards to pick out', () => {

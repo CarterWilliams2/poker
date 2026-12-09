@@ -23,6 +23,11 @@ SAMPLES = {
     # nobody called going back before the rest of the board is dealt, and a side pot won by a
     # different player from the main pot.
     "full-table": {"bots": ["random"] * 6 + ["calling"] * 2, "chips": 40, "seed": 1264},
+    # Blinds of 5 and 10. The first hand, which goes to a showdown on the river, leaves the button
+    # with 3 chips. In the second they're the big blind, all-in for 3, and everyone folds to them,
+    # so the small blind gets back the 2 the big blind can't match.
+    "short-big-blind": {"bots": ["random"] * 3, "chips": 25, "small_blind": 5, "big_blind": 10,
+                        "seed": 573, "max_hands": 2},
     # One hand at each of the other table sizes, so the review page draws all of them. Each has a
     # moment with every seat betting and goes on to a showdown on the river.
     "four-seats": {"bots": ["aggressive", "random", "random", "calling"],

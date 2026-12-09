@@ -48,7 +48,7 @@ Every message from `match_start` on carries the whole table as it stands right a
 |---|---|
 | `hand` | The hand number, from 1. 0 before the first hand. |
 | `street` | `preflop`, `flop`, `turn`, `river` or `showdown`, and `null` before the first hand. A hand that ends with everyone else folding stays on the street it ended on. |
-| `button`, `small_blind`, `big_blind` | The names of the players in those positions this hand, and `null` before the first hand. With two players left, the button is also the small blind. |
+| `button`, `small_blind`, `big_blind` | The names of the players in those positions this hand, and `null` before the first hand. With two players left, the button is also the small blind. When play goes down to two, last hand's big blind takes the button if they're still in, so nobody posts the big blind twice in a row. |
 | `board` | The cards dealt so far. |
 | `pot` | Every chip bet this hand, including the `bet`s still in front of the players. The chips to draw in the middle are `pot` minus every seat's `bet`. |
 | `seats` | Every player, busted ones too, in the same order for the whole match. |
@@ -78,7 +78,7 @@ Each of these also has a `table`.
 | `hand_start` | | The cards are dealt and the blinds are in. |
 | `action` | `name`, `action`, `amount` | A player decided. `action` is `fold`, `check`, `call` or `raise`. `amount` is their total bet this round after a call or raise, and 0 for a check or fold. |
 | `street` | `street`, `cards` | A betting round ended and a new `street` was dealt, `flop`, `turn` or `river`. `cards` are the new ones. Bets in `table` are cleared into the pot. |
-| `returned` | `name`, `amount` | The betting is over, and the biggest bet went past everything anyone else put in this hand, so nobody called the rest. Those chips go back to the player named: `table` shows them move from their `bet` and the `pot` to their `chips`. They weren't won, so they're never part of a `pot`. |
+| `returned` | `name`, `amount` | The betting is over, and the player named put in chips that nobody else could win, so nobody called them. Usually that's the top of the biggest bet, past everything anyone else put in this hand. But the player can have folded: when the big blind is all-in for less than the small blind and the small blind folds, the big blind can only win as much from them as the big blind put in, so the rest goes back to the small blind. Those chips go back to the player named: `table` shows them move from their `bet` and the `pot` to their `chips`. They weren't won, so they're never part of a `pot`. |
 | `showdown` | `hands` | Two or more players are left after the river. `hands` lists each one, from the button, as `{"name": "Tuned 1", "cards": ["10H", "QD"], "hand": "Two Pair", "best": ["10H", "QD", "QS", "10C", "9D"]}`. `hand` names their hand, and `best` is the five cards that make it, from their own `cards` and the `board`, their own first. When one of their cards plays as well as one on the board, `best` has theirs. |
 | `pot` | `amount`, `winners`, `shares` | A pot was won by the players named in `winners`, and each got the chips at the same place in `shares`, which add up to `amount`. `table` shows them move from `pot` to their `chips`. |
 | `busted` | `name`, `place` | A player ran out of chips and finished in `place`. |
@@ -88,7 +88,7 @@ Each hand goes in this order:
 
 1. `hand_start`.
 2. `action`s and `street`s as they happen. Once all but one of the players are all-in, nobody is asked anything, so the remaining `street`s follow with no `action`s between them. If the blinds put everyone all-in, the hand has no `action`s at all.
-3. A `returned`, if part of the biggest bet wasn't called, as soon as the betting is over: right after the last `action`, before any `street`s dealt with nobody left to bet. It often comes when everyone else folds: even when everyone folds to the big blind, it gets back the chips the small blind didn't call.
+3. A `returned`, if somebody put in chips nobody called, as soon as the betting is over: right after the last `action`, before any `street`s dealt with nobody left to bet. It often comes when everyone else folds: even when everyone folds to the big blind, it gets back the chips the small blind didn't call. The other way round, when the big blind is all-in for less than the small blind and everyone folds to them, the small blind gets back what the big blind couldn't match, after folding.
 4. `showdown`, unless everyone else folded. Then there's no showdown and the board stays as it was.
 5. One or more `pot`s, in the order the engine pays them. The first is the main pot, which anyone still in could win. Any after it are side pots, which only the players who put in more than an all-in player can win, so a side pot can go to a different player. Each one is chips somebody won: chips that went back in a `returned` aren't in any of them.
 6. A `busted` for each player who ran out, worst place first.

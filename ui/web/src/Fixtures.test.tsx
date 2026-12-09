@@ -73,9 +73,9 @@ test('shows the hands at a showdown, and each pot as it is paid', () => {
 
 test('goes through every table size, smallest first', () => {
   const headings = [...page.querySelectorAll('h2')].map((heading) => heading.textContent)
-  // The game played from your seat is the second with 3 seats.
+  // The game played from your seat is the second with 3 seats, and the short big blind's the third.
   expect(headings.map((heading) => Number(heading!.match(/(\d+) seats/)![1]))).toEqual([
-    2, 3, 3, 4, 5, 6, 7, 8,
+    2, 3, 3, 3, 4, 5, 6, 7, 8,
   ])
   expect(headings[0]).toBe('heads-up: 2 seats, 17 states')
   expect(headings[1]).toBe('playing: 3 seats, 103 states')
