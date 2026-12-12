@@ -27,7 +27,9 @@ from typing import Callable
 from agents import AGENTS, BOTS
 from simulation import Builder, CashSimulation
 
-SUITE_VERSION = 1
+# 1: the first suite. 2: the hand strength bots price calls on what calling can win, and split
+# ties between every hand in them.
+SUITE_VERSION = 2
 # Every matchup's stakes: 100-chip stacks with blinds of 1 and 2, so 50 big blinds deep.
 STARTING_CHIPS = 100
 SMALL_BLIND = 1

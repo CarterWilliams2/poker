@@ -691,6 +691,52 @@ def test_a_save_keeps_its_files_permissions_and_writes_through_links(tmp_path):
     assert os.path.islink(tmp_path / "link.json") and read(path) == later
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no permission bits")
+@pytest.mark.parametrize("umask", [0o022, 0o077, 0o002])
+def test_a_new_save_gets_the_permissions_a_new_file_would(tmp_path, umask):
+    old = os.umask(umask)
+    try:
+        write_saved_match_file(base(), str(tmp_path / "match.json"))
+        (tmp_path / "opened.json").write_text("")
+    finally:
+        # Saving leaves the umask as it was.
+        assert os.umask(old) == umask
+    assert os.stat(tmp_path / "match.json").st_mode & 0o777 == 0o666 & ~umask \
+        == os.stat(tmp_path / "opened.json").st_mode & 0o777
+
+
+def test_a_save_never_writes_over_a_file_it_didnt_make(tmp_path, monkeypatch):
+    # Such as another save's file, made at the same moment with the same name.
+    names = iter(["taken", "taken", "free"])
+    monkeypatch.setattr("saved_match.secrets.token_hex", lambda size: next(names))
+    (tmp_path / ".saved-match-taken.tmp").write_text("another save")
+    write_saved_match_file(base(), str(tmp_path / "match.json"))
+    assert (tmp_path / ".saved-match-taken.tmp").read_text() == "another save"
+    assert read(tmp_path / "match.json") == base()
+    assert sorted(os.listdir(tmp_path)) == [".saved-match-taken.tmp", "match.json"]
+
+
+def test_a_save_is_on_disk_before_it_takes_the_files_place(tmp_path, monkeypatch):
+    path = tmp_path / "match.json"
+    path.write_text("the last save")
+    steps = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(handle):
+        steps.append(("fsync", handle))
+        real_fsync(handle)
+
+    def replace(source, destination):
+        steps.append(("replace", os.path.basename(destination)))
+        real_replace(source, destination)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    write_saved_match_file(base(), str(path))
+    assert [step for step, _ in steps] == ["fsync", "replace"]
+    assert steps[1][1] == "match.json" and read(path) == base()
+
+
 def test_a_save_path_is_checked_before_playing(tmp_path, monkeypatch):
     assert save_path_problem(str(tmp_path / "match.json")) is None
     # A file named on its own is in the current folder, as given on the command line.

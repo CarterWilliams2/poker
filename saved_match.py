@@ -78,8 +78,8 @@ import json
 import os
 import random
 import re
+import secrets
 import shutil
-import tempfile
 from typing import IO, Callable
 from agent import Agent
 from agents import BOTS
@@ -243,17 +243,19 @@ def save_path_problem(path: str):
 def write_saved_match_file(saved: dict, path: str):
     """Writes a saved match to the file at path, as write_saved_match does, all at once: to a
     new file in the same folder, which then takes path's place. So if anything goes wrong,
-    whatever was at path is left as it was, such as the save a match was resumed from. A
-    file already at path keeps its permissions, and a link is written through, to the file
-    it leads to."""
+    whatever was at path is left as it was, such as the save a match was resumed from. The
+    new file is flushed to disk before it takes path's place. A file already at path keeps
+    its permissions, a new one gets the usual ones for a new file (0o666 less the umask), and
+    a link is written through, to the file it leads to."""
     text = io.StringIO()
     write_saved_match(saved, text)
     target = _target(path)
-    handle, temporary = tempfile.mkstemp(prefix=".saved-match-", suffix=".tmp",
-                                         dir=os.path.dirname(target))
+    handle, temporary = _new_file(os.path.dirname(target))
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
             file.write(text.getvalue())
+            file.flush()
+            os.fsync(file.fileno())
         if os.path.exists(target):
             shutil.copymode(target, temporary)
         os.replace(temporary, target)
@@ -261,6 +263,19 @@ def write_saved_match_file(saved: dict, path: str):
         with contextlib.suppress(FileNotFoundError):
             os.remove(temporary)
         raise
+
+
+def _new_file(folder: str):
+    """Makes a new, empty file in folder with a name no other file has, and returns it open
+    for writing and its path. Like a file open makes, and unlike one from tempfile.mkstemp,
+    which only its owner can read, it has 0o666 less the umask. The umask is applied as the
+    file is made, rather than read, which would mean changing it for every thread."""
+    while True:
+        path = os.path.join(folder, f".saved-match-{secrets.token_hex(8)}.tmp")
+        try:
+            return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666), path
+        except FileExistsError:
+            continue
 
 
 def _target(path: str):
