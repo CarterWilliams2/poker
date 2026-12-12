@@ -1,24 +1,55 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { watchMatch } from './api.ts'
 import { bubblesAt, payoutAt, sweptBets } from './events.ts'
 import HandLog from './HandLog.tsx'
 import { handLog } from './log.ts'
 import { PlaybackControls } from './Playback.tsx'
 import type { TableMessage } from './protocol.ts'
+import Standings from './Standings.tsx'
 import Table from './Table.tsx'
 import { useMatch } from './useMatch.tsx'
 
-// Watches a match between bots. The server sends the whole match at once, and the page plays it
-// back at a pace you can follow, redrawing the table with each message, with a log of the hand
-// beside it. Loading the page starts a new match.
+// Watches a match between bots. Loading the page starts a new match, and each rematch starts
+// another, afresh, with the seed it asks for or a new one.
 export default function Watch() {
-  const { messages, playback, problem } = useMatch(watchMatch)
+  const [match, setMatch] = useState<{ number: number; seed?: number }>({ number: 0 })
+  return (
+    <WatchMatch
+      key={match.number}
+      seed={match.seed}
+      rematch={match.number > 0}
+      onRematch={(seed) => setMatch({ number: match.number + 1, seed })}
+    />
+  )
+}
+
+type WatchMatchProps = {
+  seed?: number
+  // Whether this match is a rematch, which puts you on the page's heading, since the standings
+  // you were on have gone.
+  rematch: boolean
+  onRematch: (seed?: number) => void
+}
+
+// One match. The server sends it all at once, and the page plays it back at a pace you can follow,
+// redrawing the table with each message, with a log of the hand beside it, and the standings over
+// the table at the end.
+function WatchMatch({ seed, rematch, onRematch }: WatchMatchProps) {
+  // The same function for as long as the match goes on, so the match is only started once.
+  const open = useMemo(() => watchMatch(seed === undefined ? {} : { seed }), [seed])
+  const { messages, playback, problem } = useMatch(open)
   const { shown } = playback
   const message = messages[shown]
+  const heading = useRef<HTMLHeadingElement>(null)
+
+  useEffect(() => {
+    if (rematch) heading.current!.focus()
+  }, [])
 
   return (
     <main className="watch">
       <header>
-        <h1>Watch</h1>
+        <h1 tabIndex={-1} ref={heading}>Watch</h1>
         {problem ? (
           <p className="error" role="alert">
             {problem}
@@ -36,7 +67,15 @@ export default function Watch() {
             swept={sweptBets(messages, shown)}
             payout={payoutAt(messages, shown)}
             speed={playback.speed}
-          />
+          >
+            {message.type === 'match_over' && (
+              <Standings
+                standings={message.standings}
+                seed={messages[0].type === 'match_start' ? messages[0].seed : null}
+                onRematch={onRematch}
+              />
+            )}
+          </Table>
           <HandLog log={handLog(messages, shown)} />
         </div>
       )}

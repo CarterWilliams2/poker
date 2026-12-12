@@ -49,6 +49,13 @@ The buttons at the top right control the pace:
 
 If the server can't be reached, the page says so. If it goes away during a match, the page plays what had already arrived, then says so and keeps the last table on screen.
 
+When the match ends, the standings come up over the table: everyone's place, from the winner down, with the chips they finished with, or **Out** for anyone who ran out. The order is the engine's own, so players who ran out in the same hand are in the order it gives them. When the hand limit ends a match, players still in with the same chips share a place, shown like **=2nd**, which a screen reader reads as "Tied for 2nd". Below the standings:
+
+- **Rematch** starts another match between the same bots, with new cards.
+- **Replay seed 1234** plays exactly the same match again, from the seed it was played with.
+
+From the keyboard, you're taken to the standings when they come up, so a screen reader reads them out, and Tab goes on to the two buttons. Either one starts the page over with the new match and puts you on the page's heading.
+
 The page gets the match from `ws://127.0.0.1:8000/ws/watch`. The server sends everything as soon as it happens, so a whole match arrives in under a second and the page plays it back from there. [`PROTOCOL.md`](PROTOCOL.md) describes the messages. With the server running, try it yourself from the repo root:
 
 ```sh
@@ -73,7 +80,7 @@ http://127.0.0.1:8000/play first asks what game you want. It starts out as you i
 - Set the chips everyone starts with, and the blinds.
 - Give a seed. The same seed, settings and moves play the same game again. Leave it empty for a different game each time.
 
-Chips and blinds go up to 1,000,000,000. A number that won't work, like a small blind bigger than the big blind, is listed under the boxes, and its box gets a red ring. Pressing **Start the game** then takes you to the first box to put right instead of starting. Once the game starts you sit at the bottom of the table as **You**, whichever seat you chose, with the others round from you in seat order. The game's seed shows above the table, to play it again. Reload the page to set up another game.
+Chips and blinds go up to 1,000,000,000. A number that won't work, like a small blind bigger than the big blind, is listed under the boxes, and its box gets a red ring. Pressing **Start the game** then takes you to the first box to put right instead of starting. Once the game starts you sit at the bottom of the table as **You**, whichever seat you chose, with the others round from you in seat order. The game's seed shows above the table, to play it again. Reload the page to set up a different game.
 
 The bots' moves play back at the same pace as watching, and the same playback buttons work here. The bots' cards are face down, and only turn over if they're still in at the showdown. A bot that folds, or wins when everyone else folds, never shows its cards. When it's your turn, the line above the table says so and buttons below it offer your moves:
 
@@ -84,9 +91,14 @@ The bots' moves play back at the same pace as watching, and the same playback bu
 
 After each hand, a box over the middle of the table says how it went: who won each pot and with what hand, like **Calling 3 wins 21 with a Full House**, any bet that went back, anyone who ran out of chips, and what the hand did to yours, like **Down 10 this hand: you have 10 chips.** The game waits there until you press **Next hand** below the table. Tick **Auto-continue**, by the playback buttons, for the next hand to come by itself once there's been time to read the box, a few seconds at 1×. Pausing keeps the box up even then, and **Step** goes straight on to the next hand without it.
 
-From the keyboard, when the box comes up, you're taken to **Next hand**, and a screen reader reads out the box with it. If you're using something else on the page, you're left there, and a screen reader announces the box instead, and where **Next hand** is. When a button you're on goes away, after you move or choose the next hand, you're put on the row below the table, so the next Tab reaches the buttons for your next turn.
+From the keyboard, when the box comes up, you're taken to **Next hand**, and a screen reader reads out the box with it. If you're using something else on the page, you're left there, and a screen reader announces the box instead, adding where **Next hand** is when Auto-continue is off. When a button you're on goes away, after you move or choose the next hand, you're put on the row below the table, so the next Tab reaches the buttons for your next turn.
 
-The game ends when you run out of chips or have all of them, straight after the last hand, with no box. The line above the table then says where you finished.
+The game ends when you run out of chips or have all of them, straight after the last hand, with no box for it. The line above the table then says where you finished, and the standings come up over the table, as when watching. If you ran out, the bots still in are placed by the chips they have then. Below the standings:
+
+- **Rematch** plays the game you chose again, with new cards. A seed you gave isn't kept, since it would deal the same cards.
+- **Replay seed 1234** plays it with the seed it was played with, so the same cards come again, to try playing them differently. The same moves would play the same game.
+
+You're taken to the standings when they come up, and Tab goes on to the two buttons. Once the new game starts, you're put on the row below the table, ready for your first turn.
 
 The page plays over `ws://127.0.0.1:8000/ws/play`. You can play from the terminal too, from the repo root:
 

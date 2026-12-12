@@ -521,10 +521,11 @@ code {
   outline-offset: 2px;
 }
 
-/* How the last hand went, over the middle of the table between hands. It covers the pot, the
-   board and the line under it, and stays narrow enough to pass between the corner seats at every
-   table size, so longer lines wrap. */
-.hand-result {
+/* How the last hand went, over the middle of the table between hands, and the standings at the
+   end. Each covers the pot, the board and the line under it, and stays narrow enough to pass
+   between the corner seats at every table size, so longer lines wrap. */
+.hand-result,
+.standings {
   position: absolute;
   left: 50%;
   top: 50%;
@@ -546,9 +547,10 @@ code {
   text-align: center;
 }
 
-.hand-result h2 {
+.hand-result h2,
+.standings h2 {
   margin: 0 0 0.4em;
-  font-size: 0.8em;
+  font-size: 1em;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: #f2c14e;
@@ -564,11 +566,76 @@ code {
   margin-top: 0.2em;
 }
 
+/* A box covers the middle of the table, and a long caption under the board would peek out below
+   it. */
+.felt:has(.hand-result, .standings) .payout {
+  visibility: hidden;
+}
+
 .hand-result .net {
   margin-top: 0.5em;
   padding-top: 0.5em;
   border-top: 1px solid rgb(255 255 255 / 15%);
   font-weight: 700;
+}
+
+/* You're put on the standings when they come up. */
+.standings:focus-visible {
+  outline: 2px solid rgb(255 255 255 / 35%);
+  outline-offset: 2px;
+}
+
+.standings table {
+  margin: 0 auto;
+  border-collapse: collapse;
+}
+
+.standings th,
+.standings td {
+  padding: 0.15em 0.6em;
+  text-align: left;
+}
+
+.standings thead th {
+  font-size: 0.9em;
+  font-weight: 400;
+  opacity: 0.7;
+}
+
+.standings tbody th {
+  font-weight: 400;
+}
+
+.standings td:last-child {
+  text-align: right;
+}
+
+.standings tr.you {
+  color: #f2c14e;
+  font-weight: 700;
+}
+
+.standings tr.you th {
+  font-weight: 700;
+}
+
+.standings .rematch {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6em;
+  margin-top: 0.7em;
+}
+
+.standings .rematch button {
+  padding: 0.45em 1.1em;
+  box-shadow: 0 0.15em 0.35em rgb(0 0 0 / 30%);
+}
+
+.standings .rematch-note {
+  margin-top: 0.5em;
+  font-size: 0.9em;
+  opacity: 0.75;
 }
 
 .auto-continue {

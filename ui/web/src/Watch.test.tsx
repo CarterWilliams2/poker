@@ -122,7 +122,10 @@ test('redraws the table with every message in every match', { timeout: 60_000 },
         />,
       )
       const [drawn, wanted] = screen.getAllByRole('region', { name: 'Table' })
-      expect(drawn.outerHTML).toBe(wanted.outerHTML)
+      // The table under the standings, which the page lays over it at the end.
+      const table = drawn.cloneNode(true) as HTMLElement
+      table.querySelector('.standings')?.remove()
+      expect(table.outerHTML).toBe(wanted.outerHTML)
       expected.unmount()
       wait(pauseAfter(message))
     })
@@ -286,6 +289,58 @@ test('says one hand, not one hands', () => {
   watching()
   sockets[0].receive({ ...MATCH_OVER, hands_played: 1 })
   expect(status()).toBe('Match over after 1 hand')
+})
+
+// Plays the whole of a match the server has sent.
+function playAll(messages: TableMessage[]) {
+  for (const message of messages) wait(pauseAfter(message))
+}
+
+const standings = () => screen.queryByRole('region', { name: 'Standings' })
+
+test('shows the standings over the table once the end of the match plays, and takes you there', () => {
+  watching()
+  receiveAll(HEADS_UP)
+  expect(standings()).toBeNull()
+  playAll(HEADS_UP.slice(0, -2))
+  expect(standings()).toBeNull()
+  wait(pauseAfter(HEADS_UP.at(-2)!))
+  const box = standings()!
+  expect(drawnTable()!.contains(box)).toBe(true)
+  expect(document.activeElement).toBe(box)
+  const places = MATCH_OVER.type === 'match_over' ? MATCH_OVER.standings : []
+  expect(within(box).getAllByRole('rowheader').map((cell) => cell.textContent)).toEqual(
+    places.map((standing) => standing.name),
+  )
+})
+
+test('a rematch starts another match with a new seed, from the start', () => {
+  watching()
+  receiveAll(HEADS_UP)
+  playAll(HEADS_UP)
+  fireEvent.click(button('Rematch'))
+  expect(sockets[0].readyState).toBe(FakeSocket.CLOSED)
+  expect(sockets).toHaveLength(2)
+  sockets[1].connect()
+  expect(sockets[1].sent).toEqual(['{"type":"start"}'])
+  expect(status()).toBe('Starting the match…')
+  expect(drawnTable()).toBeNull()
+  // The standings you were on have gone, so you're put on the page's heading.
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Watch' }))
+
+  receiveAll(SPLIT_POT, sockets[1])
+  playAll(SPLIT_POT)
+  expect(standings()).toBeTruthy()
+})
+
+test('a replay asks for the seed the match was played with', () => {
+  watching()
+  receiveAll(HEADS_UP)
+  playAll(HEADS_UP)
+  const seed = HEADS_UP[0].type === 'match_start' ? HEADS_UP[0].seed : null
+  fireEvent.click(button(`Replay seed ${seed}`))
+  sockets[1].connect()
+  expect(sockets[1].sent).toEqual([JSON.stringify({ type: 'start', seed })])
 })
 
 test('the server closing the connection after the match is not a problem', () => {
