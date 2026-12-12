@@ -2,10 +2,11 @@ import dataclasses
 import random
 import pytest
 from agents import AGENTS
-from conftest import cards
+from blinds import BlindLevel, BlindSchedule
+from conftest import cards, stack_deck
 from fuzz_agent import FuzzAgent
-from game import (Action, ActionTaken, BlindsPosted, Game, HandStarted, PotAwarded, Showdown,
-                  ShownHand, Street, StreetDealt)
+from game import (Action, ActionTaken, BlindsPosted, Game, HandStarted, PostedAnte, PotAwarded,
+                  Showdown, ShownHand, Street, StreetDealt)
 from hand_history import HandHistoryWriter
 from match import Match, MatchOver, PlayerBusted
 from player import Player
@@ -19,7 +20,8 @@ FOLD = (Action.FOLD, 0)
 
 class Tape(list):
     """Everything a HandHistoryWriter writes and passes on, in order, as ("line", text) and
-    ("event", event) pairs."""
+    ("event", event) pairs, and the blind schedule played, if not BLINDS."""
+    schedule = None
 
     def write(self, text):
         self.append(("line", text))
@@ -28,30 +30,54 @@ class Tape(list):
         self.append(("event", event))
 
 
-def record(seed=2, games=12, chips=30):
+def record(seed=2, games=12, chips=30, bots=BOTS, schedule=None):
     """Plays seeded tournaments between fuzz, random and calling bots, eight-handed with blinds
-    of 2 and 5, and returns the tape of their history and events."""
+    of 2 and 5 unless given other bots or a blind schedule, and returns the tape of their
+    history and events."""
     tape = Tape()
+    tape.schedule = schedule
     rng = random.Random(seed)
     builders = {**AGENTS, "fuzz": FuzzAgent}
     seats = [(f"{bot} {seat}", builders[bot](random.Random(rng.getrandbits(64))))
-             for seat, bot in enumerate(BOTS, start=1)]
-    Simulation(seats, chips, *BLINDS, max_hands=200, rng=random.Random(rng.getrandbits(64)),
-               history=HandHistoryWriter(tape, on_event=tape)).run(games)
-    return list(tape)
+             for seat, bot in enumerate(bots, start=1)]
+    blinds = BLINDS if schedule is None else (None, None)
+    Simulation(seats, chips, *blinds, max_hands=200, rng=random.Random(rng.getrandbits(64)),
+               history=HandHistoryWriter(tape, on_event=tape), schedule=schedule).run(games)
+    return tape
 
 
-# Seed 2 was picked so the tape goes through every spot in SPOTS, which
+# Seed 2 was picked so the tape goes through every spot in SPOTS but ANTE_SPOTS, which
 # test_a_whole_tape_passes_and_goes_through_every_spot checks. Seed 1 never has a small blind
 # fold to a big blind all in for less.
 TAPE = record()
+
+# The spots only antes and blind levels go through, which TAPE never does.
+ANTE_SPOTS = ("antes", "big blind antes", "all-in for the ante",
+              "chips returned to several folded players", "levels went up")
+# Five-handed with stacks of 7, each player posting an ante of 3, then 4 after 6 hands, so
+# players are often all in for the ante. Seed 9 has everyone else fold to one of them, each
+# getting back what they put in over that player.
+EACH_ANTE = BlindSchedule((BlindLevel(1, 2, 3), BlindLevel(2, 4, 4)), 6)
+EACH_ANTE_TAPE = record(9, chips=7, bots=("fuzz", "random", "fuzz", "random", "fuzz"),
+                        schedule=EACH_ANTE)
+# Eight-handed with a big blind ante going up every 10 hands. Seed 3 has big blinds too short
+# for both the blind and the ante.
+BIG_BLIND_ANTE = BlindSchedule((BlindLevel(2, 5, 5, True), BlindLevel(3, 6, 6, True),
+                                BlindLevel(5, 10, 10, True)), 10)
+BIG_BLIND_ANTE_TAPE = record(3, games=4, schedule=BIG_BLIND_ANTE)
+
+
+def new_referee(tape, check):
+    """A Referee for the match the tape played."""
+    schedule = getattr(tape, "schedule", None)
+    return Referee(*BLINDS, check) if schedule is None else Referee(None, None, check, schedule)
 
 
 def feed(tape, index=None, change=None, history=True):
     """Plays a tape to a new Referee and returns what it saw, with tape[index] swapped for the
     entries change(referee, item) returns, given the referee as it was just before."""
     check = HistoryCheck() if history else None
-    referee = Referee(*BLINDS, check)
+    referee = new_referee(tape, check)
     for at, entry in enumerate(tape):
         for kind, item in change(referee, entry[1]) if at == index else [entry]:
             if kind == "line":
@@ -66,7 +92,7 @@ def first(wanted, tape=TAPE):
     """The index of the first event in tape that wanted(referee, event) picks, with the referee
     as it was just before the event."""
     check = HistoryCheck()
-    referee = Referee(*BLINDS, check)
+    referee = new_referee(tape, check)
     for at, (kind, item) in enumerate(tape):
         if kind == "line":
             check.write(item)
@@ -85,7 +111,7 @@ def next_event(index, tape=TAPE):
 def where_seen(name, tape=TAPE):
     """The index of the event that first took a referee through the named spot."""
     check = HistoryCheck()
-    referee = Referee(*BLINDS, check)
+    referee = new_referee(tape, check)
     for at, (kind, item) in enumerate(tape):
         if kind == "line":
             check.write(item)
@@ -130,11 +156,27 @@ def could_only_raise_alone(referee, item):
 def test_a_whole_tape_passes_and_goes_through_every_spot():
     seen = feed(TAPE)
     assert seen["hands"] == sum(1 for kind, item in TAPE if isinstance(item, HandStarted))
-    assert [name for name in SPOTS if not seen[name]] == []
+    assert [name for name in SPOTS if not seen[name] and name not in ANTE_SPOTS] == []
+    assert [name for name in ANTE_SPOTS if seen[name]] == []
 
 
-def test_events_are_checked_without_a_history_too():
-    assert feed(TAPE, history=False) == feed(TAPE)
+def test_tapes_with_antes_and_blind_levels_pass_and_go_through_the_spots_they_add():
+    assert set(ANTE_SPOTS) < set(SPOTS)
+    each, big = feed(EACH_ANTE_TAPE), feed(BIG_BLIND_ANTE_TAPE)
+    for seen, tape in [(each, EACH_ANTE_TAPE), (big, BIG_BLIND_ANTE_TAPE)]:
+        assert seen["hands"] == sum(1 for kind, item in tape if isinstance(item, HandStarted))
+    # Every hand has an ante of its kind.
+    assert each["antes"] == each["hands"] and not each["big blind antes"]
+    assert big["big blind antes"] == big["hands"] and not big["antes"]
+    assert [name for name in ANTE_SPOTS if not (each + big)[name]] == []
+    assert each["all-in for the ante"] and big["all-in for the ante"]
+    assert each["levels went up"] and big["levels went up"]
+
+
+@pytest.mark.parametrize("tape", [TAPE, EACH_ANTE_TAPE, BIG_BLIND_ANTE_TAPE],
+                         ids=["fixed blinds", "each player's ante", "big blind ante"])
+def test_events_are_checked_without_a_history_too(tape):
+    assert feed(tape, history=False) == feed(tape)
 
 
 ACTIONS = [
@@ -523,6 +565,172 @@ def test_only_the_last_pot_can_have_chips_coming_back():
     referee._put_in = {"A": 3, "B": 5, "C": 3, "D": 3}
     referee._expect_pots(showdown=True)
     assert referee._pots == [(12, ("C", "D", "A"), 0), (2, ("B",), 2)]
+    # With each player posting an ante, both get theirs back.
+    referee._stakes = BlindLevel(5, 10, 2)
+    referee._folded = {"A", "B"}
+    referee._put_in = {"A": 9, "B": 5, "C": 3, "D": 3}
+    referee._expect_pots(showdown=True)
+    assert referee._pots == [(12, ("C", "D"), 0), (2, ("B",), 2), (6, ("A",), 6)]
+    # But a big blind ante is the big blind's alone, so it's still the small blind or nobody.
+    referee._stakes = BlindLevel(5, 10, 2, True)
+    with pytest.raises(RuleBroken, match="only the last pot can have any"):
+        referee._expect_pots(showdown=True)
+
+
+def play_ante_hand(chips, actions, ante=2):
+    """Plays a hand, A on the button, with blinds of 1 and 2 and each player's ante, and
+    returns its events."""
+    events = []
+    queue = list(actions)
+    players = [Player(name, count) for name, count in zip("ABCDE", chips)]
+    Game(players, None, None, lambda player, game: queue.pop(0), rng=random.Random(1),
+         on_event=events.append, schedule=BlindSchedule.fixed(1, 2, ante)).play_hand()
+    assert queue == []
+    return events
+
+
+def judge(events, ante=2, index=None, change=None):
+    """Feeds events to a new Referee, with events[index] swapped for change(referee, item)'s
+    events, and returns it."""
+    referee = Referee(None, None, schedule=BlindSchedule.fixed(1, 2, ante))
+    for at, item in enumerate(events):
+        for _, each in change(referee, item) if at == index else [("event", item)]:
+            referee(each)
+    return referee
+
+
+def pot_index(events):
+    return next(at for at, item in enumerate(events) if isinstance(item, PotAwarded))
+
+
+def test_everyone_folding_to_a_player_all_in_for_the_ante_gets_back_their_chips_over_it():
+    # C, the big blind, has 1 chip: all of it goes in as the ante, so C posts no blind. The
+    # others each put in their ante of 2, B the small blind too, and fold, so C can only win
+    # 1 from each of them.
+    events = play_ante_hand([100, 100, 1, 100], [FOLD] * 3)
+    referee = judge(events)
+    assert referee.seen["all-in for the ante"] == 1
+    assert referee.seen["chips returned to several folded players"] == 1
+    assert [(pot.amount, pot.winners, pot.uncalled) for pot in referee.last_pots] == \
+        [(4, ("C",), 0), (2, ("B",), 2), (1, ("D",), 1), (1, ("A",), 1)]
+    # Each is what that player put in less C's 1.
+    with pytest.raises(RuleBroken, match=r"3 came back to B, who folded, 3 of it uncalled, but "
+                                         r"they put in 3 and the most anyone still in put in "
+                                         r"was 1"):
+        judge(events, index=pot_index(events) + 1, change=paid_back_to("B", 3))
+    # With an ante of 3, D is all in for 2 of it as well, so the others get back what they put
+    # in over D, the most anyone still in put in. C and D play for the rest.
+    events = play_ante_hand([100, 100, 1, 2, 100], [FOLD] * 3, ante=3)
+    referee = judge(events, ante=3)
+    assert [(pot.amount, pot.eligible, pot.uncalled) for pot in referee.last_pots] == \
+        [(5, ("C", "D"), 0), (4, ("D",), 0), (2, ("B",), 2), (1, ("E",), 1), (1, ("A",), 1)]
+
+
+def test_chips_only_come_back_to_players_who_folded_their_ante_to_players_all_in_for_less():
+    # D calls the big blind, so is still in and not all in, having put in more than B: only
+    # D's own chips over B's come back.
+    called = play_ante_hand([100, 100, 1, 100], [(Action.CALL, 0), FOLD, FOLD])
+    assert [(pot.amount, pot.winners, pot.uncalled) for pot in judge(called).last_pots][1:] == \
+        [(6, ("D",), 1)]
+    with pytest.raises(RuleBroken, match="came back to B, who folded, but someone still in "
+                                         "wasn't all in, so had matched them"):
+        judge(called, index=pot_index(called), change=paid_back_to("B", 2))
+    # A calls, then folds the flop with nothing to call, having chosen to put in more.
+    folded = play_ante_hand([100, 100, 1, 100], [(Action.CALL, 0), (Action.CALL, 0), FOLD,
+                                                  (Action.CHECK, 0), FOLD])
+    with pytest.raises(RuleBroken, match="came back to A, who folded, but they had called or "
+                                         "raised, so someone still in put in more"):
+        judge(folded, index=pot_index(folded), change=paid_back_to("A", 1))
+    # And D raises, so is all in for more than anyone who folds.
+    raised = play_ante_hand([100, 100, 1, 6], [(Action.RAISE, 4), FOLD, FOLD])
+    with pytest.raises(RuleBroken, match="came back to B, who folded, but there was a raise"):
+        judge(raised, index=pot_index(raised), change=paid_back_to("B", 2))
+
+
+def test_with_a_big_blind_ante_players_busting_together_rank_by_their_stacks_after_it():
+    # Poker TDA Rule 22. C, the big blind, starts with 12, more than B's 10, but has 7 once the
+    # ante of 5 is in, so goes out first when A wins against both.
+    schedule = BlindSchedule.fixed(1, 2, 5, big_blind_ante=True)
+    referee = Referee(None, None, schedule=schedule)
+    match = Match([("A", lambda view: (Action.RAISE, view.legal.max_raise_to)),
+                   ("B", lambda view: (Action.CALL, 0)), ("C", lambda view: (Action.CALL, 0))],
+                  100, on_event=referee, schedule=schedule)
+    match.players[1]._chips = 10
+    match.players[2]._chips = 12
+    # Dealt A B C A B C, then burn + flop, burn + turn, burn + river.
+    stack_deck(match.game, "AS 2C 3D AH 7H 8S 4D KC KD QS 5S JC 6S 9H")
+    match.play_hand()
+    assert match.eliminated == [match.players[2], match.players[1]]
+    assert referee.seen["busted"] == 2
+
+
+def with_antes(change):
+    """Swaps BlindsPosted's antes for change(referee, antes)."""
+    return replaced_with(lambda referee, item: dataclasses.replace(
+        item, antes=tuple(change(referee, list(item.antes)))))
+
+
+def ante_short(referee, item):
+    return any(ante.amount < referee._stakes.ante for ante in item.antes)
+
+
+def first_main_pot_with_a_big_blind_ante(referee, item):
+    return not referee.last_pots and referee._dead > 0
+
+
+def big_blind_short_for_the_ante(referee, item):
+    return item.antes[0].amount < referee._stakes.ante and item.big_amount > 0
+
+
+ANTES = [
+    ("a level going up too soon", EACH_ANTE_TAPE,
+     event(HandStarted, lambda referee, item: item.level == 1 and item.hand > 1),
+     replaced(level=2, stakes=EACH_ANTE.levels[1]), "is at level 2, .*, not level 1"),
+    ("a level that doesn't go up", EACH_ANTE_TAPE,
+     event(HandStarted, lambda referee, item: item.level == 2),
+     replaced(level=1, stakes=EACH_ANTE.levels[0]), "is at level 1, .*, not level 2"),
+    ("the stakes of another level", BIG_BLIND_ANTE_TAPE,
+     event(HandStarted, lambda referee, item: item.level == 2),
+     replaced(stakes=BIG_BLIND_ANTE.levels[2]), "is at level 2, .*, not level 2"),
+    ("a big blind from the last level", BIG_BLIND_ANTE_TAPE,
+     event(BlindsPosted, lambda referee, item: referee._level == 2 and item.big_amount == 6),
+     replaced(big_amount=5), "posted 5 for a blind of 6, not 6"),
+    ("an ante too small", EACH_ANTE_TAPE,
+     event(BlindsPosted, lambda referee, item: item.antes[0].amount == 3),
+     with_antes(lambda referee, antes: [PostedAnte(antes[0].name, 2)] + antes[1:]),
+     "the antes were"),
+    ("an ante left out", EACH_ANTE_TAPE, event(BlindsPosted),
+     with_antes(lambda referee, antes: antes[:-1]), "the antes were"),
+    ("antes in the wrong order", EACH_ANTE_TAPE, event(BlindsPosted),
+     with_antes(lambda referee, antes: antes[::-1]), "the antes were"),
+    ("an ante of more than the stack", EACH_ANTE_TAPE, event(BlindsPosted, ante_short),
+     with_antes(lambda referee, antes: [PostedAnte(ante.name, ante.amount + (
+         ante.amount < referee._stakes.ante)) for ante in antes]), "the antes were"),
+    ("each player's ante with a big blind ante", BIG_BLIND_ANTE_TAPE, event(BlindsPosted),
+     with_antes(lambda referee, antes: [PostedAnte(name, antes[0].amount)
+                                        for name in referee._seats]), "the antes were"),
+    ("a big blind ante from the small blind", BIG_BLIND_ANTE_TAPE, event(BlindsPosted),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, antes=(PostedAnte(item.small_blind, item.antes[0].amount),))), "the antes were"),
+    # Posting the ante first, as Poker TDA RP-11 had it before 2024, leaves less for the blind.
+    ("a big blind ante before the blind", BIG_BLIND_ANTE_TAPE,
+     event(BlindsPosted, big_blind_short_for_the_ante),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, big_amount=item.big_amount - (referee._stakes.ante - item.antes[0].amount),
+         antes=(PostedAnte(item.big_blind, referee._stakes.ante),))), "posted .* for a blind of"),
+    ("a big blind ante left out of the main pot", BIG_BLIND_ANTE_TAPE,
+     event(PotAwarded, first_main_pot_with_a_big_blind_ante),
+     replaced_with(lambda referee, item: dataclasses.replace(
+         item, amount=item.amount - referee._dead,
+         shares=(item.shares[0] - referee._dead,) + item.shares[1:])), "paid a pot of"),
+]
+
+
+@pytest.mark.parametrize("tape, wanted, change, message",
+                         [case[1:] for case in ANTES], ids=[case[0] for case in ANTES])
+def test_wrong_antes_or_blind_levels_are_caught(tape, wanted, change, message):
+    with pytest.raises(RuleBroken, match=message):
+        feed(tape, first(wanted, tape), change)
 
 
 def test_a_bust_never_reported_is_caught():
@@ -555,7 +763,7 @@ LINES = [
     ("a line that isn't JSON", first_line('"type":"hand"'),
      lambda referee, item: [("line", "not json\n")], "doesn't read back"),
     ("a line in an unknown format", first_line('"type":"hand"'),
-     edited('"format":1', '"format":2'), "doesn't read back"),
+     edited('"format":1', '"format":3'), "doesn't read back"),
 ]
 
 
@@ -564,6 +772,34 @@ LINES = [
 def test_a_history_that_doesnt_read_back_is_caught(index, change, message):
     with pytest.raises(RuleBroken, match=message):
         feed(TAPE, index, change)
+
+
+ANTE_LINES = [
+    ("a match line with antes in format 1", EACH_ANTE_TAPE, '"type":"match"',
+     edited('"format":2', '"format":1'), "match line isn't the match played"),
+    ("a match line with fixed blinds in format 2", TAPE, '"type":"match"',
+     lambda referee, item: [("line", item.replace('"format":1', '"format":2', 1).replace(
+         '"info":{}', '"info":{},"levels":[{"small_blind":2,"big_blind":5,"ante":0,'
+                      '"big_blind_ante":false}],"hands_per_level":null', 1))],
+     "match line isn't the match played"),
+    ("a match line with other levels", EACH_ANTE_TAPE, '"type":"match"',
+     edited('"ante":4', '"ante":5'), "match line isn't the match played"),
+    ("a match line with another level length", BIG_BLIND_ANTE_TAPE, '"type":"match"',
+     edited('"hands_per_level":10', '"hands_per_level":11'), "match line isn't the match played"),
+    ("a hand line with the first level's blinds", EACH_ANTE_TAPE, '"level":2',
+     edited('"big_blind":4', '"big_blind":2'), "wrong blinds"),
+    ("a hand line with another ante", EACH_ANTE_TAPE, '"type":"hand"',
+     edited('"amount":3}', '"amount":2}'), "reads back as different events"),
+    ("a hand line at another level", EACH_ANTE_TAPE, '"level":2',
+     edited('"level":2', '"level":1'), "reads back as different events"),
+]
+
+
+@pytest.mark.parametrize("tape, text, change, message",
+                         [case[1:] for case in ANTE_LINES], ids=[case[0] for case in ANTE_LINES])
+def test_a_history_with_the_wrong_antes_or_levels_is_caught(tape, text, change, message):
+    with pytest.raises(RuleBroken, match=message):
+        feed(tape, first_line(text, tape), change)
 
 
 def test_finishing_part_way_through_is_caught():
@@ -595,6 +831,7 @@ def test_every_view_an_agent_gets_is_checked():
                 ("pot", view.pot + 1),
                 ("hand", view.hand[::-1]), ("history", view.history[:-1] + (None,)),
                 ("seats", view.seats[::-1]), ("street", Street.SHOWDOWN),
+                ("ante", view.ante + 1), ("big_blind_ante", True), ("level", 2),
                 ("legal", dataclasses.replace(legal, to_call=legal.to_call + 1)),
                 ("legal", dataclasses.replace(legal, can_check=not legal.can_check)),
                 ("legal", dataclasses.replace(legal, max_raise_to=None)
@@ -616,7 +853,7 @@ def test_every_view_an_agent_gets_is_checked():
     match.run(max_hands=10)
     referee.finish()
     # Every lie was caught at every decision.
-    assert len(caught) >= 10 * 11 and len(caught) % 11 == 0
+    assert len(caught) >= 10 * 14 and len(caught) % 14 == 0
 
 
 def test_a_games_payouts_are_checked_against_the_pots_paid():

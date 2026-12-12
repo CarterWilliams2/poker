@@ -1,6 +1,7 @@
 import dataclasses
 import random
 import pytest
+from blinds import BlindLevel
 from card import Card
 from conftest import THREE_HANDED_DECK, cards, stack_deck
 from game import (Action, ActionTaken, BlindsPosted, Game, HandStarted, PotAwarded, SeatStart,
@@ -61,7 +62,7 @@ def test_a_hand_checked_down_reports_everything_in_order():
               for name in "BCA"]
     assert plain(events) == plain([
         HandStarted(1, "A", "B", "C", (seat("A", 100, "AS AH"), seat("B", 100, "KS KH"),
-                                       seat("C", 100, "2C 7D"))),
+                                       seat("C", 100, "2C 7D")), 1, BlindLevel(5, 10)),
         BlindsPosted("B", 5, "C", 10),
         ActionTaken("A", Street.PREFLOP, Action.CALL, 10),
         ActionTaken("B", Street.PREFLOP, Action.CALL, 10),
@@ -92,7 +93,8 @@ def test_blinds_that_put_everyone_all_in_deal_the_board_with_no_actions():
     deck = "AS KS AH KH 3D AD 9C 4S 5D JH 6D 8C"
     events, _, _ = play([3, 8], [], deck)
     assert plain(events) == plain([
-        HandStarted(1, "A", "A", "B", (seat("A", 3, "AS AH"), seat("B", 8, "KS KH"))),
+        HandStarted(1, "A", "A", "B", (seat("A", 3, "AS AH"), seat("B", 8, "KS KH")), 1,
+                    BlindLevel(5, 10)),
         BlindsPosted("A", 3, "B", 8),
         dealt(Street.FLOP, "AD 9C 4S", "AD 9C 4S"),
         dealt(Street.TURN, "JH", "AD 9C 4S JH"),

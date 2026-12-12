@@ -2,6 +2,7 @@ import random
 from dataclasses import dataclass
 from typing import Callable
 from agent import Agent
+from blinds import BlindSchedule
 from game import Game, Action, GameEvent
 from player import Player
 from table_view import HandResult, TableView
@@ -40,6 +41,10 @@ class Match:
     agents later. on_action is called after each decision with (player, action, amount, game).
     rng shuffles the deck; pass a seeded one for repeatable deals.
 
+    The blinds are small_blind and big_blind for every hand, with no ante, unless a schedule
+    is given instead (see blinds), which raises the blinds and antes as the hands go by. With a
+    schedule, small_blind and big_blind can be left out, or must be its first level's.
+
     on_event, if given, is called with every event as it happens: the game's events for each
     hand (see Game), then a PlayerBusted for each player who ran out, and a MatchOver when run
     finishes. Events carry every player's hole cards, folded players' included, so whatever
@@ -48,10 +53,11 @@ class Match:
     """
 
     def __init__(self, seats: list[tuple[str, Agent]], starting_chips: int,
-                 small_blind: int, big_blind: int,
+                 small_blind: int | None = None, big_blind: int | None = None,
                  on_action: Callable[[Player, Action, int, Game], None] | None = None,
                  rng: random.Random | None = None,
-                 on_event: Callable[[MatchEvent], None] | None = None):
+                 on_event: Callable[[MatchEvent], None] | None = None,
+                 schedule: BlindSchedule | None = None):
         if not MIN_PLAYERS <= len(seats) <= MAX_PLAYERS:
             raise ValueError(f"A match needs {MIN_PLAYERS} to {MAX_PLAYERS} players, got {len(seats)}.")
         names = [name for name, _ in seats]
@@ -61,7 +67,8 @@ class Match:
         self._agents = {player: agent for player, (_, agent) in zip(self.players, seats)}
         self._on_action = on_action
         self._on_event = on_event
-        self.game = Game(self.players, small_blind, big_blind, self._decide, rng, on_event)
+        self.game = Game(self.players, small_blind, big_blind, self._decide, rng, on_event,
+                         schedule)
         self.hands_played = 0
         # Busted players, in the order they ran out of chips.
         self.eliminated: list[Player] = []
@@ -89,8 +96,10 @@ class Match:
             if hand_over:
                 hand_over(HandResult.for_player(player, self.game, results, chips_before))
         busted = [p for p in self.players if p.chips == 0 and p not in self.eliminated]
-        # Whoever started the hand with more chips places higher, so goes out later.
-        busted.sort(key=lambda p: p.committed_this_hand)
+        # Whoever started the hand with more chips places higher, so goes out later. With a big
+        # blind ante, it's whoever had more after the ante went in, as Poker TDA Rule 22 has it.
+        bba = self.game.stakes.big_blind_ante
+        busted.sort(key=lambda p: p.committed_this_hand - (p.ante_this_hand if bba else 0))
         self.eliminated.extend(busted)
         if self._on_event is not None:
             for player in busted:

@@ -99,6 +99,23 @@ def test_pool_edge_is_how_many_more_chips_the_challenger_wins_on_the_same_deals(
     assert trial.accepted
 
 
+def test_deals_can_be_played_with_an_ante():
+    def edge(**antes):
+        tuner = Tuner(make_agent, [], deals=10, opponents={"folder": lambda rng: folder},
+                      rng=random.Random(3), **antes)
+        return tuner.compare(1, {"level": 1}, {"level": 0}).by_opponent["folder"]
+
+    # Heads-up against a folder, shoving wins the big blind from the button and the small blind
+    # from the big blind, 3 chips over 2 hands at blinds of 1 and 2, where folding breaks even.
+    assert edge() == pytest.approx(75)
+    # Each player's ante adds the folder's to both, and a big blind ante adds it when the
+    # folder is the big blind.
+    assert edge(ante=1) == pytest.approx(125)
+    assert edge(ante=1, big_blind_ante=True) == pytest.approx(100)
+    with pytest.raises(ValueError, match="A big blind ante needs an ante"):
+        Tuner(make_agent, [], deals=1, big_blind_ante=True)
+
+
 def test_a_change_that_only_beats_itself_can_be_outweighed_by_the_pool():
     # Shoving beats folding heads-up, but a calling station takes the shover's whole stack
     # whenever it has the better hand, so shoving can lose overall once the pool is counted.

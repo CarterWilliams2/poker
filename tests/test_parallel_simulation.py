@@ -7,6 +7,7 @@ import weakref
 from concurrent.futures import Future
 import pytest
 from agents import AGENTS
+from blinds import BlindLevel, BlindSchedule
 from game import Action
 from hand_history import HandHistoryWriter, read_records
 from match import IllegalActionError
@@ -20,24 +21,28 @@ from simulation import (DEALS_A_JOB, GAMES_A_JOB, JOBS_IN_FLIGHT_PER_WORKER, Cas
 MIXED = [("Tuned", AGENTS["tuned"]), ("Tight", AGENTS["tight"]), ("Random", AGENTS["random"]),
          ("Aggressive", AGENTS["aggressive"])]
 HEADS_UP = [("Tuned", AGENTS["tuned"]), ("Tight", AGENTS["tight"])]
+FIXED = BlindSchedule.fixed(1, 2)
+RISING = BlindSchedule((BlindLevel(1, 2, 1), BlindLevel(2, 4, 4, True)), 5)
 
 
-def tournament(seed, workers, games=8):
+def tournament(seed, workers, games=8, schedule=FIXED):
     """Plays seeded independent games, and returns everything they produce."""
     file = io.StringIO()
     numbers = []
-    results = Simulation(MIXED, 30, 1, 2, max_hands=60, rng=random.Random(seed),
-                         history=HandHistoryWriter(file), workers=workers).run(
+    results = Simulation(MIXED, 30, max_hands=60, rng=random.Random(seed),
+                         history=HandHistoryWriter(file), workers=workers,
+                         schedule=schedule).run(
         games, lambda number, match: numbers.append((number, match)))
     outcome = {name: (r.wins, r.places) for name, r in results.records.items()}
     return outcome, results.games, results.draws, results.hands, numbers, file.getvalue()
 
 
-def cash(seed, workers, duplicate=True, deals=12, seats=HEADS_UP):
+def cash(seed, workers, duplicate=True, deals=12, seats=HEADS_UP, schedule=FIXED):
     file = io.StringIO()
     numbers = []
-    results = CashSimulation(seats, 100, 1, 2, duplicate=duplicate, rng=random.Random(seed),
-                             history=HandHistoryWriter(file), workers=workers).run(
+    results = CashSimulation(seats, 100, duplicate=duplicate, rng=random.Random(seed),
+                             history=HandHistoryWriter(file), workers=workers,
+                             schedule=schedule).run(
         deals, numbers.append)
     return ({name: r.deals for name, r in results.records.items()}, results.hands, numbers,
             file.getvalue())
@@ -60,6 +65,21 @@ def test_every_worker_count_plays_the_same_deals(seed, duplicate):
     assert cash(seed, 3, duplicate) == one
     assert one[1] == 12 * (2 if duplicate else 1)
     assert one[2] == list(range(1, 13))
+
+
+def test_every_worker_count_plays_the_same_antes_and_levels():
+    one = tournament(1, 1, schedule=RISING)
+    assert tournament(1, 2, schedule=RISING) == one
+    records = list(read_records(io.StringIO(one[5])))
+    assert {r["level"] for r in records if r["type"] == "hand"} == {1, 2}
+    # Not what the same games give at fixed blinds.
+    assert one[0] != tournament(1, 1)[0]
+    each = BlindSchedule.fixed(1, 2, 1)
+    deals = cash(1, 1, schedule=each)
+    assert cash(1, 2, schedule=each) == deals
+    assert deals[0] != cash(1, 1)[0]
+    assert all(len(r["antes"]) == 2 for r in read_records(io.StringIO(deals[3]))
+               if r["type"] == "hand")
 
 
 def test_the_games_and_deals_compared_differ_from_each_other():
@@ -108,12 +128,12 @@ def test_each_game_and_deal_depends_only_on_its_own_seed():
     # Why the worker count can't matter: playing one unit alone, from the seed the run drew
     # for it, gives what the whole run gave for it.
     seeds = [random.Random(6).getrandbits(64) for _ in range(5)]
-    whole = _play_deals(_Deals(HEADS_UP, 100, 1, 2, True, 0, tuple(seeds), False))
-    alone = [_play_deals(_Deals(HEADS_UP, 100, 1, 2, True, n, (seed,), False))[0]
+    whole = _play_deals(_Deals(HEADS_UP, 100, FIXED, True, 0, tuple(seeds), False))
+    alone = [_play_deals(_Deals(HEADS_UP, 100, FIXED, True, n, (seed,), False))[0]
              for n, seed in enumerate(seeds)]
     assert whole == alone
-    games = _play_games(_Games(MIXED, 30, 1, 2, 60, 0, tuple(seeds), False))
-    assert games == [_play_games(_Games(MIXED, 30, 1, 2, 60, n, (seed,), False))[0]
+    games = _play_games(_Games(MIXED, 30, FIXED, 60, 0, tuple(seeds), False))
+    assert games == [_play_games(_Games(MIXED, 30, FIXED, 60, n, (seed,), False))[0]
                      for n, seed in enumerate(seeds)]
 
 

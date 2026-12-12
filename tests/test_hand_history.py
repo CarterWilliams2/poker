@@ -2,10 +2,11 @@ import io
 import json
 import random
 import pytest
+from blinds import BlindLevel, BlindSchedule
 from card import Card
 from conftest import cards, stack_deck
-from game import Action, Game
-from hand_history import (FORMAT, HandHistoryWriter, card_text, parse_card, read_records,
+from game import Action, BlindsPosted, Game, HandStarted
+from hand_history import (FORMAT, FORMATS, HandHistoryWriter, card_text, parse_card, read_records,
                           record_events)
 from match import Match
 from player import Player
@@ -18,21 +19,28 @@ FULL_DECK = [rank + suit for rank in "2 3 4 5 6 7 8 9 10 J Q K A".split() for su
 # Seeds for whole random-bot matches, by player count, picked so each match has the hands the
 # tests need. test_the_matches_have_every_kind_of_hand checks they do.
 SEEDS = {2: 1, 3: 3, 8: 11}
+# Blinds going up every 3 hands, with each player's ante and then a big blind ante, for
+# matches written in format 2.
+RISING = BlindSchedule((BlindLevel(1, 2), BlindLevel(2, 4, 1), BlindLevel(3, 6, 2),
+                        BlindLevel(5, 10, 10, True)), 3)
 
 
 def random_seats(count, seed=0):
     return [(f"Bot {i}", RandomAgent(random.Random(seed + i))) for i in range(count)]
 
 
-def record_match(count, seed, chips=60, blinds=(1, 2), max_hands=None):
+def record_match(count, seed, chips=60, blinds=(1, 2), max_hands=None, schedule=None):
     """Runs a whole random-bot match saving its history, and returns the file's text, every
     event the match reported, and the match."""
     file = io.StringIO()
     events = []
     writer = HandHistoryWriter(file, on_event=events.append)
     seats = random_seats(count, seed)
-    writer.start_match([name for name, _ in seats], chips, *blinds, max_hands)
-    match = Match(seats, chips, *blinds, rng=random.Random(seed), on_event=writer)
+    if schedule is not None:
+        blinds = (None, None)
+    writer.start_match([name for name, _ in seats], chips, *blinds, max_hands, schedule=schedule)
+    match = Match(seats, chips, *blinds, rng=random.Random(seed), on_event=writer,
+                  schedule=schedule)
     match.run(max_hands)
     return file.getvalue(), events, match
 
@@ -43,8 +51,11 @@ def hands(records):
 
 def stacks_after(hand):
     """Each player's chips after a hand, worked out from its record alone: their stack before
-    the blinds, less their blind and the last bet they made on each street, plus their shares."""
+    the antes and blinds, less their ante, their blind and the last bet they made on each
+    street, plus their shares."""
     put_in = {}
+    for ante in hand.get("antes", []):
+        put_in[ante["name"]] = ante["amount"]
     blinds = hand["blinds"]
     street_bets = {("preflop", b["name"]): b["amount"] for b in blinds.values()}
     for action in hand["actions"]:
@@ -115,6 +126,36 @@ def test_each_match_must_be_started_not_just_the_first():
          on_event=writer).play_hand()
     last = list(read_records(io.StringIO(file.getvalue())))[-1]
     assert (last["match"], last["hand"], last["small_blind"], last["big_blind"]) == (2, 1, 1, 2)
+
+
+def test_each_hand_must_be_at_the_blinds_and_antes_the_match_was_started_with():
+    def write(played, hands=1, **start):
+        writer = HandHistoryWriter(io.StringIO())
+        writer.start_match(["A", "B"], 100, **start)
+        game = Game([Player("A", 100), Player("B", 100)], None, None,
+                    lambda player, game: FOLD, on_event=writer, schedule=played)
+        for _ in range(hands):
+            game.play_hand()
+
+    # Given only blinds, a match with antes would be written in format 1 without them.
+    with pytest.raises(ValueError, match=r"Hand 1 is at level 1, BlindLevel\(small_blind=5, "
+                                         r"big_blind=10, ante=2, big_blind_ante=False\), but "
+                                         r"match 1 was started with level 1, BlindLevel\("
+                                         r"small_blind=5, big_blind=10, ante=0, "
+                                         r"big_blind_ante=False\) for it\. Give start_match"):
+        write(BlindSchedule.fixed(5, 10, 2), small_blind=5, big_blind=10)
+    # Other blinds would be written as the match line's.
+    with pytest.raises(ValueError, match=r"Hand 1 is at level 1, BlindLevel\(small_blind=1, "
+                                         r"big_blind=2, .* was started with level 1, "
+                                         r"BlindLevel\(small_blind=5, big_blind=10"):
+        write(BlindSchedule.fixed(1, 2), small_blind=5, big_blind=10)
+    # And another schedule from the hand where the two part.
+    rising = BlindSchedule((BlindLevel(5, 10), BlindLevel(10, 20)), 2)
+    write(BlindSchedule.fixed(5, 10), hands=2, schedule=rising)
+    with pytest.raises(ValueError, match=r"Hand 3 is at level 1, .* started with level 2, "
+                                         r"BlindLevel\(small_blind=10, big_blind=20"):
+        write(BlindSchedule.fixed(5, 10), hands=3, schedule=rising)
+    write(rising, hands=5, schedule=rising)
 
 
 def test_the_writer_passes_every_event_on_after_saving_it():
@@ -199,8 +240,10 @@ def replay(hand):
     actions = iter((Action(a["action"]), a["amount"]) for a in hand["actions"])
     players = [Player(seat["name"], seat["chips"]) for seat in hand["seats"]]
     events = []
-    game = Game(players, hand["small_blind"], hand["big_blind"],
-                lambda player, game: next(actions), on_event=events.append)
+    schedule = BlindSchedule.fixed(hand["small_blind"], hand["big_blind"], hand.get("ante", 0),
+                                   hand.get("big_blind_ante", False))
+    game = Game(players, None, None, lambda player, game: next(actions), on_event=events.append,
+                schedule=schedule)
     stack_deck(game, " ".join(order))
     game.play_hand()
     assert next(actions, None) is None
@@ -215,11 +258,99 @@ def test_every_hand_replays_exactly_through_the_engine(count):
         assert plain(replay({**hand, "hand": 1})) == plain(record_events({**hand, "hand": 1}))
 
 
+@pytest.mark.parametrize("count", [2, 3, 8])
+def test_a_match_with_antes_and_levels_reads_back_rebuilds_and_replays(count):
+    text, events, match = record_match(count, SEEDS[count], schedule=RISING)
+    records = list(read_records(io.StringIO(text)))
+    assert {record["format"] for record in records} == {2}
+    rebuilt = [event for record in records for event in record_events(record)]
+    assert plain(rebuilt) == plain(events)
+    assert "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in records) == text
+    # Every stack adds up from the file alone, antes included.
+    stacks = {name: 60 for name in records[0]["players"]}
+    for hand in hands(records):
+        assert {s["name"]: s["chips"] for s in hand["seats"]} == \
+            {name: chips for name, chips in stacks.items() if chips > 0}
+        stacks.update(stacks_after(hand))
+        # Each replays as the first hand of a game at its level's blinds and ante.
+        first = {**hand, "hand": 1, "level": 1}
+        assert plain(replay(first)) == plain(record_events(first))
+    assert stacks == {p.name: p.chips for p in match.players}
+    # The match got as far as each player posting an ante.
+    assert {hand["level"] for hand in hands(records)} >= {1, 2, 3}
+    assert [hand["antes"] for hand in hands(records) if hand["level"] == 1] == \
+        [[]] * sum(hand["level"] == 1 for hand in hands(records))
+    assert all(len(hand["antes"]) == len(hand["seats"]) for hand in hands(records)
+               if hand["level"] in (2, 3))
+
+
+def test_a_match_with_antes_is_written_in_format_2_as_the_docstring_shows():
+    file = io.StringIO()
+    writer = HandHistoryWriter(file)
+    schedule = BlindSchedule((BlindLevel(5, 10, 2), BlindLevel(10, 20, 20, True)), 3)
+    writer.start_match(["A", "B"], 100, None, None, schedule=schedule)
+    game = Game([Player("A", 100), Player("B", 100)], None, None, lambda player, game: FOLD,
+                on_event=writer, schedule=schedule)
+    stack_deck(game, "AS KS AH KH")
+    game.play_hand()
+    match_line, hand_line = file.getvalue().splitlines()
+    assert json.loads(match_line) == {
+        "type": "match", "format": 2, "match": 1, "players": ["A", "B"], "starting_chips": 100,
+        "small_blind": 5, "big_blind": 10, "max_hands": None, "info": {},
+        "levels": [{"small_blind": 5, "big_blind": 10, "ante": 2, "big_blind_ante": False},
+                   {"small_blind": 10, "big_blind": 20, "ante": 20, "big_blind_ante": True}],
+        "hands_per_level": 3}
+    assert hand_line == (
+        '{"type":"hand","format":2,"match":1,"hand":1,"level":1,"small_blind":5,"big_blind":10,'
+        '"ante":2,"big_blind_ante":false,"button":"A","seats":[{"name":"A","chips":100,'
+        '"cards":["AS","AH"]},{"name":"B","chips":100,"cards":["KS","KH"]}],"blinds":{"small":'
+        '{"name":"A","amount":5},"big":{"name":"B","amount":10}},"antes":[{"name":"A",'
+        '"amount":2},{"name":"B","amount":2}],"actions":[{"name":"A","street":"preflop",'
+        '"action":"fold","amount":0}],"board":[],"showdown":null,"pots":[{"amount":19,'
+        '"eligible":["B"],"winners":["B"],"shares":[19],"uncalled":5}]}')
+
+
+def test_fixed_blinds_given_as_a_schedule_are_written_in_format_1_byte_for_byte():
+    def written(*blinds, schedule=None):
+        file = io.StringIO()
+        writer = HandHistoryWriter(file)
+        writer.start_match(["A", "B"], 100, *blinds, schedule=schedule)
+        game = Game([Player("A", 100), Player("B", 100)], 5, 10, lambda player, game: FOLD,
+                    on_event=writer)
+        stack_deck(game, "AS KS AH KH")
+        game.play_hand()
+        return file.getvalue()
+
+    assert written(5, 10) == written(None, None, schedule=BlindSchedule.fixed(5, 10)) == \
+        written(5, 10, schedule=BlindSchedule.fixed(5, 10))
+    assert '"format":1' in written(5, 10) and '"level"' not in written(5, 10)
+
+
+def test_a_format_1_file_from_before_antes_still_reads():
+    # As hand histories were written before format 2, every hand at level 1 with no ante.
+    lines = [
+        '{"type":"match","format":1,"match":1,"players":["A","B"],"starting_chips":100,'
+        '"small_blind":5,"big_blind":10,"max_hands":null,"info":{}}\n',
+        '{"type":"hand","format":1,"match":1,"hand":1,"small_blind":5,"big_blind":10,'
+        '"button":"A","seats":[{"name":"A","chips":100,"cards":["AS","AH"]},{"name":"B",'
+        '"chips":100,"cards":["KS","KH"]}],"blinds":{"small":{"name":"A","amount":5},'
+        '"big":{"name":"B","amount":10}},"actions":[{"name":"A","street":"preflop",'
+        '"action":"fold","amount":0}],"board":[],"showdown":null,"pots":[{"amount":15,'
+        '"eligible":["B"],"winners":["B"],"shares":[15],"uncalled":5}]}\n']
+    records = list(read_records(lines))
+    started, posted = record_events(records[1])[:2]
+    assert isinstance(started, HandStarted) and isinstance(posted, BlindsPosted)
+    assert (started.level, started.stakes) == (1, BlindLevel(5, 10))
+    assert posted.antes == ()
+    assert FORMATS == (1, 2) and FORMAT == 2
+
+
 def test_reading_skips_blank_lines_and_refuses_unknown_formats():
     line = json.dumps({"type": "match", "format": FORMAT})
     assert list(read_records([line + "\n", "\n", "  \n", line])) == [json.loads(line)] * 2
     newer = json.dumps({"type": "match", "format": FORMAT + 1})
-    with pytest.raises(ValueError, match="Line 2 is in format 2"):
+    with pytest.raises(ValueError, match="Line 2 is in format 3, but only formats 1 and 2 can "
+                                         "be read"):
         list(read_records([line, newer]))
     with pytest.raises(ValueError, match="format None"):
         list(read_records(['{"type": "match"}']))

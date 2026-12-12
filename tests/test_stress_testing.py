@@ -6,6 +6,7 @@ import hand_history
 import stress_testing
 import table_view
 from agents import AGENTS
+from blinds import BlindLevel, BlindSchedule
 from fuzz_agent import FuzzAgent
 from game import Action, Game
 from hand_history import HandHistoryWriter
@@ -13,9 +14,9 @@ from match import MatchOver
 from player import Player
 from referee import SPOTS, HistoryCheck, Referee
 from simulation import CashSimulation, Simulation
-from stress_testing import (BLINDS, CASH, HANDS_A_CHUNK, MAX_HANDS, STACKS, STRESS_BOTS,
-                            TOURNAMENT, Chunk, StressFailure, every_table, random_chunks,
-                            run_chunk, run_stress)
+from stress_testing import (ANTES, BLINDS, CASH, HANDS_A_CHUNK, HANDS_PER_LEVEL, LEVELS,
+                            MAX_HANDS, STACKS, STRESS_BOTS, TOURNAMENT, Chunk, StressFailure,
+                            every_table, random_chunks, run_chunk, run_stress)
 
 # Spelled out, so a bot dropped from the stress test fails here.
 BOT_NAMES = ["random", "calling", "aggressive", "strength", "tuned", "tight", "fuzz"]
@@ -36,9 +37,25 @@ def test_every_table_has_each_bot_alone_and_mixed_tables_at_every_size():
     assert [len(bots) for bots in mixed] == list(SIZES)
     # As many different bots as there are seats, up to all seven.
     assert [len(set(bots)) for bots in mixed] == [2, 3, 4, 5, 6, 7, 7]
-    # Every table as a tournament and as duplicate cash.
-    assert sorted((chunk.bots, chunk.kind) for chunk in chunks) == \
+    # Every table as a tournament and as duplicate cash, at fixed blinds of 1 and 2.
+    fixed = [chunk for chunk in chunks if chunk.schedule() == BlindSchedule.fixed(1, 2)]
+    assert sorted((chunk.bots, chunk.kind) for chunk in fixed) == \
         sorted((bots, kind) for bots in tables for kind in (TOURNAMENT, CASH))
+    # And each mixed table with each player posting an ante and with a big blind ante, the
+    # blinds and antes going up, and as cash with antes most stacks can't cover with a blind.
+    antes = [chunk for chunk in chunks if chunk not in fixed]
+    assert sorted((chunk.bots, chunk.kind, chunk.big_blind_ante, len(chunk.schedule().levels))
+                  for chunk in antes) == \
+        sorted((bots, kind, big_blind_ante, levels) for bots in mixed
+               for kind, big_blind_ante, levels in [(TOURNAMENT, False, 3), (TOURNAMENT, True, 3),
+                                                    (CASH, False, 1)])
+    for chunk in antes:
+        schedule = chunk.schedule()
+        assert all(level.ante > 0 for level in schedule.levels)
+        if chunk.kind == CASH:
+            assert chunk.starting_chips < chunk.ante + chunk.big_blind
+        else:
+            assert schedule.hands_per_level < chunk.max_hands // 2
     assert every_table(5) == chunks and every_table(6) != chunks
 
 
@@ -60,9 +77,21 @@ def test_every_bot_alone_and_mixed_at_every_table_size_plays_by_the_rules():
 
 def test_the_fuzz_agent_takes_the_stress_test_through_every_odd_spot():
     # Fuzz, random and calling bots eight-handed, with blinds of 2 and 5 and 30 chips each, so
-    # stacks are short and uneven. Between them these go through every spot the referee knows.
+    # stacks are short and uneven.
     bots = ("fuzz", "random", "calling", "fuzz", "random", "calling", "random", "fuzz")
-    seen = run_stress(Chunk(TOURNAMENT, bots, 30, 2, 5, 12, seed, 200) for seed in range(4))
+    chunks = [Chunk(TOURNAMENT, bots, 30, 2, 5, 12, seed, 200) for seed in range(4)]
+    # The same with a big blind ante, going up every 10 hands.
+    chunks += [Chunk(TOURNAMENT, bots, 30, 2, 5, 12, seed, 200, 5, True,
+                     later_levels=((3, 6, 6), (5, 10, 10)), hands_per_level=10)
+               for seed in range(2)]
+    # Five-handed with stacks of 7 against each player's ante of 3, then 4, so players are
+    # often all in for the ante, and now and then everyone else folds to one, each getting
+    # back what they put in over it.
+    short = ("fuzz", "random", "fuzz", "random", "fuzz")
+    chunks += [Chunk(TOURNAMENT, short, 7, 1, 2, 12, seed, 200, 3, later_levels=((2, 4, 4),),
+                     hands_per_level=6) for seed in range(12)]
+    # Between them these go through every spot the referee knows.
+    seen = run_stress(chunks)
     assert [spot for spot in SPOTS if not seen[spot]] == []
 
 
@@ -78,6 +107,20 @@ def test_random_chunks_cover_every_size_kind_mix_stack_and_blinds():
     assert {chunk.starting_chips for chunk in chunks} == set(STACKS)
     assert {(chunk.small_blind, chunk.big_blind) for chunk in chunks} == set(BLINDS)
     assert len({chunk.seed for chunk in chunks}) == len(chunks)
+    # No ante, each player's ante and the big blind ante, at every size.
+    assert {(chunk.ante > 0, chunk.big_blind_ante) for chunk in chunks} == \
+        {(False, False), (True, False), (True, True)}
+    assert {chunk.ante for chunk in chunks} == \
+        {max(1, round(share * big)) if share else 0 for share in ANTES for _, big in BLINDS}
+    # About half the tournaments have the blinds and antes doubling, level after level.
+    levels = [chunk for chunk in chunks if chunk.later_levels]
+    assert {chunk.kind for chunk in levels} == {TOURNAMENT}
+    assert 0.3 < len(levels) / (len(chunks) / 2) < 0.7
+    assert {chunk.hands_per_level for chunk in levels} == set(HANDS_PER_LEVEL)
+    for chunk in levels:
+        assert chunk.schedule().levels == tuple(
+            BlindLevel(chunk.small_blind * 2 ** n, chunk.big_blind * 2 ** n, chunk.ante * 2 ** n,
+                       chunk.big_blind_ante) for n in range(LEVELS))
     for chunk in chunks:
         if chunk.kind == CASH:
             # A deal is a hand from each seat.
@@ -132,6 +175,9 @@ def test_a_failing_chunk_says_how_to_play_it_again(monkeypatch):
                               f"stress_testing.run_chunk(stress_testing.{chunk!r}).")
     assert "IllegalActionError: cheat 2 tried to raise 1." in message
     assert eval(f"stress_testing.{chunk!r}") == chunk
+    # Blind levels too.
+    levels = Chunk(TOURNAMENT, ("random",) * 3, 10, 1, 2, 1, 5, 20, 1, True, ((2, 4, 2),), 5)
+    assert eval(f"stress_testing.{levels!r}") == levels
 
 
 def test_a_failure_in_a_worker_comes_back_naming_its_chunk():

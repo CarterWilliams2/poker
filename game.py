@@ -2,6 +2,7 @@ import random
 from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
+from blinds import BlindLevel, BlindSchedule, blind_schedule
 from player import Player
 from card import Card
 from deck import Deck
@@ -32,16 +33,24 @@ class Payout:
     player and its only winner, even if they folded and have no cards to show.
 
     uncalled is how many of the pot's chips are its winner's own bet that nobody else matched,
-    which go back to them rather than being won. Only the last pot can have any. There are two
-    ways to get some:
+    which go back to them rather than being won. Only the last pot can have any, unless each
+    player posts an ante. There are two ways to get some:
 
     - The top bettor still in put in more than anyone else did this hand, folded players
       included. The pot that holds the top of their bet comes back to them with uncalled set to
       the difference. It can also hold chips the bettor won, so is_uncalled_bet is False there.
-    - A folded player put in more than anyone still in, which only a small blind folding to a
-      big blind all in for less can do. An all-in player wins at most what they put in from each
-      other player, so nobody left could win the rest: it comes back to the folded player in a
-      pot of its own after the others, with them as its only eligible player and winner.
+    - A folded player put in more than anyone still in. An all-in player wins at most what they
+      put in from each other player, so nobody left could win the rest: it comes back to the
+      folded player in a pot of its own after the others, with them as its only eligible player
+      and winner. Without antes, or with a big blind ante, only a small blind folding to a big
+      blind all in for less can do this, so there's at most one such pot. With each player
+      posting an ante, everyone who folds to players all in for less than the ante gets back
+      what they put in over the most any of those put in, each in a pot of their own, from the
+      first player left of the button. Then several pots at the end have chips coming back.
+
+    Antes are part of the pots too. Each player's ante counts toward what they put in, like a
+    bet, but a big blind ante is dead money and goes into the first pot, the main pot, which
+    everyone still in can win (see blinds).
 
     A pot with only one eligible player isn't necessarily uncalled. If a player matched the bet
     and then folded, their chips were won. Use is_uncalled_bet, not len(eligible), to tell a
@@ -65,7 +74,8 @@ class Payout:
 
 @dataclass(frozen=True)
 class SeatStart:
-    """One player dealt into a hand, with their stack before the blinds and their hole cards."""
+    """One player dealt into a hand, with their stack before the antes and blinds, and their
+    hole cards."""
     name: str
     chips: int
     cards: tuple[Card, ...]
@@ -75,20 +85,39 @@ class HandStarted:
     """The cards are dealt, and the blinds are about to be reported by BlindsPosted. hand counts
     from 1. seats is everyone dealt in, starting from the button. With two players, the button
     is also the small blind, and once a match is down to two, the last hand's big blind takes
-    the button, so nobody posts the big blind twice in a row."""
+    the button, so nobody posts the big blind twice in a row.
+
+    level is the hand's blind level, counting from 1, and stakes is that level's blinds and
+    ante (see blinds). Without a blind schedule, every hand is at level 1. stakes is None only
+    in an event built by hand without it."""
     hand: int
     button: str
     small_blind: str
     big_blind: str
     seats: tuple[SeatStart, ...]
+    level: int = 1
+    stakes: BlindLevel | None = None
+
+@dataclass(frozen=True)
+class PostedAnte:
+    """The chips one player put in as an ante, which are less than the ante when they're short:
+    all they had, or for a big blind ante, all they had left after the blind."""
+    name: str
+    amount: int
 
 @dataclass(frozen=True)
 class BlindsPosted:
-    """The chips each blind put in, which are less than the blind when a player is short."""
+    """The chips each blind put in, which are less than the blind when a player is short.
+
+    antes are the antes put in this hand, empty when the level has none. With each player
+    posting an ante, it's everyone dealt in from the button, and the antes went in before the
+    blinds. With a big blind ante, it's only the big blind's, put in after the blind. Antes
+    aren't part of the blind amounts."""
     small_blind: str
     small_amount: int
     big_blind: str
     big_amount: int
+    antes: tuple[PostedAnte, ...] = ()
 
 @dataclass(frozen=True)
 class ActionTaken:
@@ -138,29 +167,36 @@ class PotAwarded:
 GameEvent = HandStarted | BlindsPosted | ActionTaken | StreetDealt | Showdown | PotAwarded
 
 class Game:
-    def __init__(self, players: list[Player], small_blind: int, big_blind: int,
+    def __init__(self, players: list[Player], small_blind: int | None, big_blind: int | None,
                  get_action: Callable[[Player, "Game"], tuple[Action, int]],
                  rng: random.Random | None = None,
-                 on_event: Callable[[GameEvent], None] | None = None):
+                 on_event: Callable[[GameEvent], None] | None = None,
+                 schedule: BlindSchedule | None = None):
         """on_event, if given, is called with each event of every hand as it happens: HandStarted,
         BlindsPosted, then ActionTaken and StreetDealt as the betting goes, Showdown if two or
         more players are still in at the end, and a PotAwarded for each pot. It gets only the
         event, never the game, so it can't change how the hand goes. If it raises, the hand
-        stops there, half finished, so don't keep using the game. Events hold every player's hole cards, so hide what a player shouldn't
-        see before showing them one."""
+        stops there, half finished, so don't keep using the game. Events hold every player's
+        hole cards, so hide what a player shouldn't see before showing them one.
+
+        schedule, if given, sets the blinds and ante of each hand by its number, counting the
+        hands this game starts from 1 (see blinds). small_blind and big_blind can then be None,
+        or must be its first level's. Without one, every hand has those blinds and no ante."""
         self._players = players
         # Shuffles the deck. Pass a seeded one for repeatable deals.
         self._deck = Deck(rng)
         self._community_cards = []
-        self._small_blind = small_blind
-        self._big_blind = big_blind
+        self._schedule = blind_schedule(small_blind, big_blind, schedule)
+        # The level of the hand being played, or of the first hand before any is.
+        self._level = 1
+        self._stakes = self._schedule.stakes(1)
         self._get_action = get_action
         self._dealer_index = -1
         self._seated: list[Player] = []
         self._street = Street.PREFLOP
         self._pot = 0
         self._current_bet = 0
-        self._min_raise = big_blind
+        self._min_raise = self._stakes.big_blind
         # The bet each player faced after their last action this round. A raise only reopens
         # betting for a player once the bet has gone up by at least a full raise since then.
         self._bet_after_acting: dict[Player, int] = {}
@@ -195,11 +231,28 @@ class Game:
 
     @property
     def small_blind(self):
-        return self._small_blind
+        """The small blind of this hand's level."""
+        return self._stakes.small_blind
 
     @property
     def big_blind(self):
-        return self._big_blind
+        """The big blind of this hand's level."""
+        return self._stakes.big_blind
+
+    @property
+    def level(self):
+        """This hand's blind level, counting from 1, or the first hand's before any is dealt."""
+        return self._level
+
+    @property
+    def stakes(self):
+        """The blinds and ante of this hand's level, as a BlindLevel."""
+        return self._stakes
+
+    @property
+    def schedule(self):
+        """The BlindSchedule the game plays to, a single level for fixed blinds."""
+        return self._schedule
 
     @property
     def seated(self):
@@ -241,6 +294,9 @@ class Game:
 
     def start_hand(self):
         self._move_button()
+        # The level only changes here, between hands.
+        self._level = self._schedule.level(self._hands_started + 1)
+        self._stakes = self._schedule.stakes(self._hands_started + 1)
         rotated = self._players[self._dealer_index:] + self._players[:self._dealer_index]
         self._seated = [p for p in rotated if p.chips > 0]
         self._deck.reset_cards()
@@ -261,13 +317,19 @@ class Game:
     def _report_hand_start(self):
         small = self._seated[self._small_blind_index()]
         big = self._seated[self._small_blind_index() + 1]
-        # Only the blinds have put chips in, so a stack before them is chips plus what went in.
+        # Only the antes and blinds have put chips in, so a stack before them is chips plus
+        # what went in.
         seats = tuple(SeatStart(p.name, p.chips + p.committed_this_hand, tuple(p.hand))
                       for p in self._seated)
         self._on_event(HandStarted(self._hands_started, self._seated[0].name, small.name,
-                                   big.name, seats))
-        self._on_event(BlindsPosted(small.name, small.committed_this_hand, big.name,
-                                    big.committed_this_hand))
+                                   big.name, seats, self._level, self._stakes))
+        antes = ()
+        if self._stakes.ante:
+            posted = [big] if self._stakes.big_blind_ante else self._seated
+            antes = tuple(PostedAnte(p.name, p.ante_this_hand) for p in posted)
+        # An ante isn't a bet, so the blinds are what each put in this round.
+        self._on_event(BlindsPosted(small.name, small.committed_this_round, big.name,
+                                    big.committed_this_round, antes))
 
     def _move_button(self):
         live = [p for p in self._players if p.chips > 0]
@@ -293,16 +355,25 @@ class Game:
         return (self._small_blind_index() + 2) % len(self._seated)
 
     def _post_blinds(self):
+        """Posts the antes and blinds. Each player's ante comes first, so a short stack pays it
+        before any blind. A big blind ante comes after the big blind's blind, as Poker TDA
+        Recommended Procedure 11 has it."""
+        stakes = self._stakes
         small_blind_index = self._small_blind_index()
         self._last_big_blind = self._seated[small_blind_index + 1]
-        self._pot += self._seated[small_blind_index].post_blind(self._small_blind)
-        self._pot += self._last_big_blind.post_blind(self._big_blind)
-        self._current_bet = self._big_blind
-        self._min_raise = self._big_blind
+        if stakes.ante and not stakes.big_blind_ante:
+            for player in self._seated:
+                self._pot += player.post_ante(stakes.ante)
+        self._pot += self._seated[small_blind_index].post_blind(stakes.small_blind)
+        self._pot += self._last_big_blind.post_blind(stakes.big_blind)
+        if stakes.ante and stakes.big_blind_ante:
+            self._pot += self._last_big_blind.post_ante(stakes.ante)
+        self._current_bet = stakes.big_blind
+        self._min_raise = stakes.big_blind
 
     def _start_betting_street(self):
         self._current_bet = 0
-        self._min_raise = self._big_blind
+        self._min_raise = self._stakes.big_blind
         for player in self._seated:
             player.start_new_round()
 
@@ -368,27 +439,37 @@ class Game:
             self._on_event(ActionTaken(player.name, self._street, action, total))
         return raised
 
+    def _matched(self, player: Player):
+        """What player put in this hand that the others have to match to win it, which is all
+        of it but a big blind ante. That's dead money, in the main pot whoever wins it."""
+        dead = player.ante_this_hand if self._stakes.big_blind_ante else 0
+        return player.committed_this_hand - dead
+
     def _build_pots(self, in_hand: list[Player]):
         """The pots the hand pays, as (amount, eligible, uncalled), as Payout describes them.
         in_hand is the players still in, from the first left of the button."""
+        matched = {p: self._matched(p) for p in self._seated}
         pots = []
         previous = 0
-        for level in sorted({p.committed_this_hand for p in in_hand}):
-            amount = sum(min(p.committed_this_hand, level) - min(p.committed_this_hand, previous)
-                         for p in self._seated)
-            eligible = [p for p in in_hand if p.committed_this_hand >= level]
+        for level in sorted({matched[p] for p in in_hand}):
+            amount = sum(min(matched[p], level) - min(matched[p], previous) for p in self._seated)
+            eligible = [p for p in in_hand if matched[p] >= level]
             if amount > 0:
                 pots.append((amount, eligible, 0))
             previous = level
+        # A big blind ante goes in the main pot, which everyone still in put enough in to win.
+        amount, eligible, _ = pots[0]
+        pots[0] = (amount + sum(p.committed_this_hand - matched[p] for p in self._seated),
+                   eligible, 0)
         # The uncalled chips sit at the top of the biggest bet, so in the last pot.
         amount, eligible, _ = pots[-1]
         pots[-1] = (amount, eligible, self._uncalled_bet(in_hand))
         # Chips a folded player put in past everyone still in go back to them, since an all-in
         # player only wins what they put in from each other player. Then they're never won.
-        top = max(p.committed_this_hand for p in in_hand)
+        top = max(matched[p] for p in in_hand)
         left_of_button = self._seated[1:] + self._seated[:1]
-        pots += [(p.committed_this_hand - top, [p], p.committed_this_hand - top)
-                 for p in left_of_button if p.committed_this_hand > top]
+        pots += [(matched[p] - top, [p], matched[p] - top)
+                 for p in left_of_button if matched[p] > top]
         return pots
 
     def _award_pot(self):
@@ -424,9 +505,9 @@ class Game:
     def _uncalled_bet(self, in_hand: list[Player]):
         """How far the biggest bet still in the hand went past what anyone else put in. None of
         it when a folded player put in more."""
-        top = max(in_hand, key=lambda p: p.committed_this_hand)
-        others = max(p.committed_this_hand for p in self._seated if p is not top)
-        return max(0, top.committed_this_hand - others)
+        top = max(in_hand, key=self._matched)
+        others = max(self._matched(p) for p in self._seated if p is not top)
+        return max(0, self._matched(top) - others)
 
     def shuffle_deck(self):
         self._deck.shuffle_deck()
