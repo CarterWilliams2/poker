@@ -7,6 +7,11 @@ class Deck:
         self._cards: list[Card] = []
         self._make_deck()
 
+    @property
+    def rng(self):
+        """The random source that shuffles the deck."""
+        return self._rng
+
     def reset_cards(self):
         self._make_deck()
 

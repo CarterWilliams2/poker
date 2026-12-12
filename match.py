@@ -50,6 +50,8 @@ class Match:
     finishes. Events carry every player's hole cards, folded players' included, so whatever
     shows them to a player must hide the cards that player shouldn't see. If on_event raises,
     the match stops there, part way through updating its state, so don't keep using it.
+
+    saved_match saves a match between hands and restores it to play on exactly as it would have.
     """
 
     def __init__(self, seats: list[tuple[str, Agent]], starting_chips: int,
@@ -72,6 +74,18 @@ class Match:
         self.hands_played = 0
         # Busted players, in the order they ran out of chips.
         self.eliminated: list[Player] = []
+        self._in_hand = False
+
+    @property
+    def agents(self):
+        """Each player's agent, by name in seat order."""
+        return {player.name: agent for player, agent in self._agents.items()}
+
+    @property
+    def hand_in_progress(self):
+        """Whether play_hand is part way through a hand. It stays True after a hand that
+        stopped with an error, since the match can't carry on from part way through."""
+        return self._in_hand
 
     def _decide(self, player: Player, game: Game):
         action, amount = self._agents[player](TableView.for_player(player, game))
@@ -88,6 +102,7 @@ class Match:
         """Plays one hand and returns the pots as (amount, winners) pairs. game.payouts has the
         same pots with more detail, such as who could win each one. Afterwards, every agent
         dealt in that has a hand_over method is told how the hand went."""
+        self._in_hand = True
         chips_before = {player: player.chips for player in self.players}
         results = self.game.play_hand()
         self.hands_played += 1
@@ -105,6 +120,7 @@ class Match:
             for player in busted:
                 place = len(self.players) - self.eliminated.index(player)
                 self._on_event(PlayerBusted(player.name, place))
+        self._in_hand = False
         return results
 
     def run(self, max_hands: int | None = None,

@@ -20,7 +20,8 @@ level facts get lines of their own. Every line has:
   byte as before format 2 existed, so readers of format 1 can still read it.
 - "match": which match the line belongs to, counting from 1 for each HandHistoryWriter. Use
   one writer per file: lines from two writers in one file would repeat match numbers, so a
-  reader would merge unrelated games.
+  reader would merge unrelated games. The exception is a match restored by saved_match, whose
+  new writer carries on its numbering with resume_match.
 
 Cards are strings, rank then suit: "10H", "AS", "2C". Ranks are 2-10, J, Q, K and A, and suits
 H, D, C and S. Streets are "preflop", "flop", "turn" and "river", and actions "fold", "check",
@@ -137,8 +138,10 @@ class HandHistoryWriter:
     Pass it as a Game or Match's on_event. Call start_match before each match's first hand,
     which writes the match line, and raises ValueError if a match's hands arrive without
     one. Each hand line is written as soon as the hand's last pot is paid. Match numbers count
-    from 1 for each writer, so use one writer per file. If on_event is given, every event is passed on to it after being recorded, so the
-    writer can sit in front of another callback. The caller opens and closes the file.
+    from 1 for each writer, so use one writer per file, except to carry on a restored match
+    with resume_match. If on_event is given, every event is passed on to it after being
+    recorded, so the writer can sit in front of another callback. The caller opens and closes
+    the file.
     """
 
     def __init__(self, file: IO[str], on_event: Callable[[MatchEvent], None] | None = None):
@@ -183,6 +186,22 @@ class HandHistoryWriter:
                                 for level in schedule.levels]
             record["hands_per_level"] = schedule.hands_per_level
         self._write(record)
+
+    def resume_match(self, number: int, hands_played: int, schedule: BlindSchedule):
+        """Carries on writing match number, whose match line and first hands_played hands are
+        already in the file, so a match restored by saved_match can keep adding to the same
+        file, opened for appending. No line is written, and the next hand must be
+        hands_played + 1. schedule is the match's, as match.game.schedule has it. A later
+        start_match numbers its match after this one."""
+        if number < 1 or hands_played < 0:
+            raise ValueError(f"Can't resume match {number} after {hands_played} hands: matches "
+                             f"count from 1, and hands from 0.")
+        self._match = number
+        self._schedule = schedule
+        self._format = 1 if schedule.is_fixed_blinds else 2
+        first = schedule.levels[0]
+        self._blind_sizes = (first.small_blind, first.big_blind)
+        self._next_hand = hands_played + 1
 
     def __call__(self, event: MatchEvent):
         self._record(event)
