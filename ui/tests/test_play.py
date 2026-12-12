@@ -170,10 +170,15 @@ def unsent(server_port, browser_port):
     browser yet, as the system reports them."""
     if sys.platform == "linux":
         # Each line has the local and remote addresses as hex IP:port, then the bytes waiting to
-        # be sent and received, in hex, as tx_queue:rx_queue.
+        # be sent and received, in hex, as tx_queue:rx_queue. The IP is in the machine's own byte
+        # order, so 127.0.0.1 is 0100007F on most machines and 7F000001 on big-endian ones.
+        hosts = {"0100007F", "7F000001"}
         for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
             local, remote, _, queues = line.split()[1:5]
-            if (local, remote) == (f"0100007F:{server_port:04X}", f"0100007F:{browser_port:04X}"):
+            (local_host, local_port), (remote_host, remote_port) = (
+                address.split(":") for address in (local, remote))
+            if ({local_host, remote_host} <= hosts
+                    and (int(local_port, 16), int(remote_port, 16)) == (server_port, browser_port)):
                 return int(queues.split(":")[0], 16)
     else:
         listing = subprocess.run(["netstat", "-an", "-p", "tcp"], capture_output=True, text=True,

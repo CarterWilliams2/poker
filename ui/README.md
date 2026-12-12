@@ -49,7 +49,7 @@ The buttons at the top right control the pace:
 
 If the server can't be reached, the page says so. If it goes away during a match, the page plays what had already arrived, then says so and keeps the last table on screen.
 
-When the match ends, the standings come up over the table: everyone's place, from the winner down, with the chips they finished with, or **Out** for anyone who ran out. The places are the engine's own, so players who ran out in the same hand are in the order it gives them. Below the standings:
+When the match ends, the standings come up over the table: everyone's place, from the winner down, with the chips they finished with, or **Out** for anyone who ran out. The order is the engine's own, so players who ran out in the same hand are in the order it gives them. When the hand limit ends a match, players still in with the same chips share a place, shown like **=2nd**, which a screen reader reads as "Tied for 2nd". Below the standings:
 
 - **Rematch** starts another match between the same bots, with new cards.
 - **Replay seed 1234** plays exactly the same match again, from the seed it was played with.

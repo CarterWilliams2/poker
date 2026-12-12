@@ -30,17 +30,39 @@ test('lists everyone with their place and chips, in the order the server gives',
   ])
 })
 
-test("shows the places the server gives, and doesn't work them out again", () => {
-  // A match the hand limit ended, with chips that don't decide the order.
+test('players still in with the same chips share a place, in the order the server gives', () => {
+  // A match the hand limit ended. The server lists level players in seat order.
   const reported = [
-    { name: 'Random 2', chips: 50, place: 1 },
-    { name: 'Tuned 1', chips: 120, place: 2 },
+    { name: 'Tight 2', chips: 1001, place: 1 },
+    { name: 'Tight 3', chips: 1000, place: 2 },
+    { name: 'Tight 4', chips: 1000, place: 3 },
+    { name: 'Tight 1', chips: 999, place: 4 },
   ]
   render(<Standings standings={reported} seed={7} onRematch={() => {}} />)
   expect(rows().slice(1)).toEqual([
-    ['1st', 'Random 2', '50'],
-    ['2nd', 'Tuned 1', '120'],
+    ['1st', 'Tight 2', '1001'],
+    ['Tied for =2nd', 'Tight 3', '1000'],
+    ['Tied for =2nd', 'Tight 4', '1000'],
+    ['4th', 'Tight 1', '999'],
   ])
+  // The = is what you see, and "Tied for" what a screen reader says.
+  const tied = screen.getByRole('row', { name: /Tight 3/ }).firstElementChild!
+  expect(tied.querySelector('[aria-hidden="true"]')!.textContent).toBe('=')
+  expect(tied.querySelector('.visually-hidden')!.textContent).toBe('Tied for ')
+})
+
+test('everyone level at the end shares first place', () => {
+  const reported = [
+    { name: 'Calling 1', chips: 100, place: 1 },
+    { name: 'Calling 2', chips: 100, place: 2 },
+  ]
+  render(<Standings standings={reported} seed={7} onRematch={() => {}} />)
+  expect(rows().slice(1).map((row) => row[0])).toEqual(['Tied for =1st', 'Tied for =1st'])
+})
+
+test('players who ran out in the same hand keep their own places', () => {
+  render(<Standings standings={STANDINGS} seed={7} onRematch={() => {}} />)
+  expect(rows().slice(1).map((row) => row[0])).toEqual(['1st', '2nd', '3rd', '4th'])
 })
 
 test('names each player in their row, for a screen reader', () => {
@@ -63,7 +85,7 @@ test('a rematch asks for a new seed, and a replay for the same one', () => {
   expect(onRematch).toHaveBeenLastCalledWith(7)
 })
 
-test('the buttons are in the standings, so Tab goes from them to Rematch', () => {
+test('the buttons come after the standings, in the order Tab reaches them', () => {
   render(<Standings standings={STANDINGS} seed={7} onRematch={() => {}} />)
   const box = screen.getByRole('region', { name: 'Standings' })
   expect(within(box).getAllByRole('button').map((button) => button.textContent)).toEqual([
