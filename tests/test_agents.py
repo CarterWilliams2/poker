@@ -6,9 +6,10 @@ from calling_station_agent import CallingStationAgent
 from hand_strength_agent import TIGHT_SETTINGS, TUNED_SETTINGS, HandStrengthAgent
 from match import Match
 from random_agent import RandomAgent
+from sharp_agent import SHARP_SETTINGS, SharpAgent
 
 # The UI lists bots in this order and seats the first ones by default, so the order matters.
-NAMES = ["random", "calling", "aggressive", "strength", "tuned", "tight"]
+NAMES = ["random", "calling", "aggressive", "strength", "tuned", "tight", "sharp"]
 
 
 def test_bots_are_listed_in_order():
@@ -27,6 +28,7 @@ def test_agents_builds_each_bot_by_the_same_name():
     ("strength", HandStrengthAgent),
     ("tuned", HandStrengthAgent),
     ("tight", HandStrengthAgent),
+    ("sharp", SharpAgent),
 ])
 def test_each_bot_builds_its_agent(name, kind):
     assert isinstance(BOTS[name].build(random.Random(1)), kind)
@@ -39,12 +41,13 @@ def test_each_bot_builds_its_agent(name, kind):
     ("strength", {}),
     ("tuned", TUNED_SETTINGS),
     ("tight", TIGHT_SETTINGS),
+    ("sharp", SHARP_SETTINGS),
 ])
 def test_each_bot_lists_the_settings_it_builds_with(name, settings):
     assert BOTS[name].settings == settings
 
 
-@pytest.mark.parametrize("name", ["tuned", "tight"])
+@pytest.mark.parametrize("name", ["tuned", "tight", "sharp"])
 def test_strength_bots_build_with_their_settings(name):
     agent = BOTS[name].build(random.Random(1))
     for setting, value in BOTS[name].settings.items():

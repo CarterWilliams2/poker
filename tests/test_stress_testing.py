@@ -19,7 +19,7 @@ from stress_testing import (ANTES, BLINDS, CASH, HANDS_A_CHUNK, HANDS_PER_LEVEL,
                             every_table, random_chunks, run_chunk, run_stress)
 
 # Spelled out, so a bot dropped from the stress test fails here.
-BOT_NAMES = ["random", "calling", "aggressive", "strength", "tuned", "tight", "fuzz"]
+BOT_NAMES = ["random", "calling", "aggressive", "strength", "tuned", "tight", "sharp", "fuzz"]
 SIZES = range(2, 9)
 
 
@@ -35,8 +35,8 @@ def test_every_table_has_each_bot_alone_and_mixed_tables_at_every_size():
     assert {(name,) * size for name in BOT_NAMES for size in SIZES} < tables
     mixed = sorted((bots for bots in tables if len(set(bots)) > 1), key=len)
     assert [len(bots) for bots in mixed] == list(SIZES)
-    # As many different bots as there are seats, up to all seven.
-    assert [len(set(bots)) for bots in mixed] == [2, 3, 4, 5, 6, 7, 7]
+    # As many different bots as there are seats, up to all eight.
+    assert [len(set(bots)) for bots in mixed] == [2, 3, 4, 5, 6, 7, 8]
     # Every table as a tournament and as duplicate cash, at fixed blinds of 1 and 2.
     fixed = [chunk for chunk in chunks if chunk.schedule() == BlindSchedule.fixed(1, 2)]
     assert sorted((chunk.bots, chunk.kind) for chunk in fixed) == \

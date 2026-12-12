@@ -7,6 +7,7 @@ from aggressive_agent import AggressiveAgent
 from calling_station_agent import CallingStationAgent
 from hand_strength_agent import TIGHT_SETTINGS, TUNED_SETTINGS, HandStrengthAgent
 from random_agent import RandomAgent
+from sharp_agent import SHARP_SETTINGS, SharpAgent
 
 @dataclass(frozen=True)
 class Bot:
@@ -40,6 +41,10 @@ BOTS = {
                            "other bots.", TUNED_SETTINGS),
     "tight": _strength_bot("Plays only the strongest 11% of starting hands, and raises each one "
                            "before the flop.", TIGHT_SETTINGS),
+    "sharp": Bot("Plays like tuned, but after the flop sizes its bets to get all in by the "
+                 "river, and on the river bets half the pot into one player when it wins at "
+                 "least 55% of the time.",
+                 functools.partial(SharpAgent, **SHARP_SETTINGS), dict(SHARP_SETTINGS)),
 }
 
 # Each bot's build function by name, for code that only needs to make one.
