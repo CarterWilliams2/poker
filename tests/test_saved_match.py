@@ -2,7 +2,9 @@ import hashlib
 import io
 import json
 import math
+import os
 import random
+import sys
 from collections import Counter
 from dataclasses import dataclass
 import pytest
@@ -12,11 +14,12 @@ from calling_station_agent import CallingStationAgent
 from fuzz_agent import FuzzAgent
 from game import Action, HandStarted
 from hand_history import HandHistoryWriter
-from match import Match
+from match import Match, MatchOver, Standing
 from random_agent import RandomAgent
 from referee import Referee, plain
 from saved_match import (SAVE_FORMAT, SavedMatchError, checksum, read_saved_match,
-                         restore_match, save_match, write_saved_match)
+                         restore_match, save_match, save_path_problem, write_saved_match,
+                         write_saved_match_file)
 
 # Every registered bot, and FuzzAgent, which isn't registered, so its seats are saved without
 # a bot and passed back in.
@@ -77,11 +80,15 @@ def snapshot(match: Match):
              for name, agent in match.agents.items()})
 
 
-def play(case: Case, restore_after=None):
+def play(case: Case, restore_after=None, run_for=None):
     """Plays a case's match with a hand history and a Referee, and returns its events, its
-    history, its standings and the referee's spots. With restore_after, the match is saved
-    to JSON text and restored, with a new writer carrying on the same history, before each
-    hand restore_after(hands played so far) is true for, and once more at the end."""
+    history, its standings and the referee's spots.
+
+    With restore_after, the match is played with play_hand, and saved to JSON text and
+    restored, with a new writer carrying on the same history, before each hand
+    restore_after(hands played so far) is true for, and once more at the end. With run_for,
+    it's played as play_bots.py plays it: with run, stopped with stop_after every run_for
+    hands, then saved and restored the same way, until run finishes it."""
     seats, deck = seat_up(case)
     history = io.StringIO()
     events = []
@@ -95,25 +102,37 @@ def play(case: Case, restore_after=None):
     writer.start_match([name for name, _ in seats], case.chips, max_hands=case.max_hands,
                        schedule=case.schedule)
     match = Match(seats, case.chips, rng=deck, on_event=writer, schedule=case.schedule)
+    fuzz = {name: agent for name, agent in seats if name.startswith("fuzz")}
+
+    def round_trip(match: Match):
+        text = io.StringIO()
+        write_saved_match(save_match(match, bots(seats), case.max_hands), text)
+        saved = read_saved_match(io.StringIO(text.getvalue()))
+        writer = HandHistoryWriter(history, on_event)
+        writer.resume_match(1, saved["hands_played"], case.schedule)
+        restored = restore_match(saved, fuzz, on_event=writer)
+        assert snapshot(restored) == snapshot(match)
+        return restored
+
     if restore_after is not None:
-        fuzz = {name: agent for name, agent in seats if name.startswith("fuzz")}
         while True:
             over = match.is_over() or match.hands_played == case.max_hands
             if over or restore_after(match.hands_played):
-                text = io.StringIO()
-                write_saved_match(save_match(match, bots(seats), case.max_hands), text)
-                saved = read_saved_match(io.StringIO(text.getvalue()))
-                writer = HandHistoryWriter(history, on_event)
-                writer.resume_match(1, saved["hands_played"], case.schedule)
-                restored = restore_match(saved, fuzz, on_event=writer)
-                assert snapshot(restored) == snapshot(match)
-                match = restored
+                match = round_trip(match)
             if over:
                 break
             match.play_hand()
-    standings = match.run(case.max_hands)
+    if run_for is not None:
+        # Bounded, so a match that never finishes fails rather than hangs.
+        for _ in range(case.max_hands + 1):
+            match.run(case.max_hands, stop_after=match.hands_played + run_for)
+            if match.finished:
+                break
+            match = round_trip(match)
+    else:
+        match.run(case.max_hands)
     seen = referee.finish()
-    return events, history.getvalue(), [(p.name, p.chips) for p in standings], seen
+    return events, history.getvalue(), [(p.name, p.chips) for p in match.standings()], seen
 
 
 @pytest.fixture(scope="module")
@@ -131,6 +150,46 @@ def test_a_match_restored_after_every_hand_plays_exactly_as_one_never_stopped(ca
 def test_a_match_restored_at_random_hands_plays_exactly_as_one_never_stopped(case, straight):
     picks = random.Random(case.seed)
     assert play(case, lambda hands: picks.random() < 0.2) == straight[case]
+
+
+# A table of each size, short, middling and deep, each kind of blinds among them.
+RUN_CASES = [case for case in CASES if (len(case.kinds) + case.chips) % 3 == 0]
+
+
+@pytest.mark.parametrize("case", RUN_CASES, ids=case_name)
+@pytest.mark.parametrize("run_for", [1, 4])
+def test_a_match_stopped_by_run_and_carried_on_plays_exactly_as_one_never_stopped(case,
+                                                                                  run_for,
+                                                                                  straight):
+    # The way play_bots.py stops a match to save it: a MatchOver only comes at the very end,
+    # and the referee following along sees one match.
+    assert play(case, run_for=run_for) == straight[case]
+
+
+def test_run_only_finishes_a_match_it_plays_to_the_end():
+    events = []
+    match = Match([("A", CallingStationAgent()), ("B", CallingStationAgent())], 100, 1, 2,
+                  on_event=events.append)
+    assert not match.finished
+    match.run(stop_after=2)
+    assert (match.hands_played, match.finished, [e for e in events if isinstance(e, MatchOver)]) \
+        == (2, False, [])
+    # Already that far, it plays nothing more.
+    match.run(stop_after=1)
+    assert match.hands_played == 2
+    # Stopping after max_hands, or after the end, still finishes it.
+    standings = match.run(3, stop_after=5)
+    assert (match.hands_played, match.finished) == (3, True)
+    assert events[-1] == MatchOver(3, tuple(Standing(p.name, p.chips) for p in standings))
+
+
+def test_a_match_run_has_finished_cant_be_saved():
+    # Carried on, it would report its end twice, and a referee would refuse the hands after.
+    match = Match([("A", CallingStationAgent()), ("B", CallingStationAgent())], 100, 1, 2)
+    match.run(3)
+    with pytest.raises(ValueError, match="Can't save a match that run has finished: its "
+                                         "MatchOver is out"):
+        save_match(match)
 
 
 def test_the_restored_matches_go_through_every_change_between_hands(straight):
@@ -223,6 +282,23 @@ def heads_up(first=None, second=None):
     seats = [("A", first or RandomAgent(random.Random(1))),
              ("B", second or RandomAgent(random.Random(2)))]
     return Match(seats, 100, 1, 2, rng=random.Random(3))
+
+
+@pytest.mark.parametrize("state", ["80000000" + "0" * 4984, "0" * 4984 + "00000001"],
+                         ids=["top bit of the first word", "last bit of the last word"])
+def test_a_random_source_with_any_bit_of_state_restores(state):
+    # Either is enough to make numbers other than zero, once the words have been mixed.
+    rng = restore_match(forged(setter("deck_random", "state", value=state))).game.rng
+    assert any(rng.getrandbits(32) for _ in range(2 * 624))
+
+
+@pytest.mark.parametrize("name, message", [("", "seat 1's name is '', not some text"),
+                                           (5, "seat 1's name is 5")])
+def test_a_match_that_couldnt_be_restored_isnt_saved(name, message):
+    match = Match([(name, CallingStationAgent()), ("B", CallingStationAgent())], 100, 1, 2)
+    with pytest.raises(ValueError, match=f"^Can't save this match, since restoring it would "
+                                         f"fail: {message}"):
+        save_match(match)
 
 
 def test_a_match_cant_be_saved_part_way_through_a_hand():
@@ -521,6 +597,11 @@ def test_the_base_save_restores():
      "last_big_blind is 'C' before the first hand"),
     # The deck and info
     (deleter("deck_random", "gauss_next"), "deck_random has no gauss_next"),
+    (setter("deck_random", "state", value="0" * 4992), "deck_random's state is all zeros, so "
+                                                      "it would only ever give zeros"),
+    # The rest of the first word isn't part of the state.
+    (setter("deck_random", "state", value="7fffffff" + "0" * 4984), "deck_random's state is all "
+                                                                    "zeros"),
     (setter("deck_random", "position", value=True), "deck_random's position is True"),
     (setter("info", value=[]), "info isn't a JSON object"),
 ])
@@ -560,9 +641,89 @@ def test_a_save_holding_what_json_cant_is_refused():
         restore_match(read_saved_match(file))
 
 
-def test_a_file_that_isnt_json_is_refused():
-    with pytest.raises(SavedMatchError, match="Can't restore this match: it isn't JSON"):
-        read_saved_match(io.StringIO('{"type": "saved_match"'))
+def read(path):
+    with open(path, encoding="utf-8") as file:
+        return read_saved_match(file)
+
+
+def test_a_save_is_written_to_a_file_all_at_once(tmp_path):
+    path = tmp_path / "match.json"
+    write_saved_match_file(base(), str(path))
+    assert read(path) == base()
+    text = io.StringIO()
+    write_saved_match(base(), text)
+    assert path.read_text(encoding="utf-8") == text.getvalue()
+    # Nothing is left beside it.
+    assert os.listdir(tmp_path) == ["match.json"]
+
+
+def test_a_save_that_fails_leaves_the_file_as_it_was(tmp_path, monkeypatch):
+    # Such as the save the match was resumed from, which may be its only copy.
+    path = tmp_path / "match.json"
+    path.write_text("the last save")
+    unwritable = base()
+    unwritable["info"] = {"odds": math.nan}
+    with pytest.raises(ValueError):
+        write_saved_match_file(unwritable, str(path))
+
+    def fail(source, destination):
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="the disk is full"):
+        write_saved_match_file(base(), str(path))
+    assert path.read_text() == "the last save"
+    assert os.listdir(tmp_path) == ["match.json"]
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows has no permission bits, and needs special permission to "
+                           "make links")
+def test_a_save_keeps_its_files_permissions_and_writes_through_links(tmp_path):
+    path = tmp_path / "match.json"
+    path.write_text("the last save")
+    os.chmod(path, 0o640)
+    write_saved_match_file(base(), str(path))
+    assert os.stat(path).st_mode & 0o777 == 0o640
+    os.symlink(path, tmp_path / "link.json")
+    later = forged(setter("info", value={"later": True}))
+    write_saved_match_file(later, str(tmp_path / "link.json"))
+    assert os.path.islink(tmp_path / "link.json") and read(path) == later
+
+
+def test_a_save_path_is_checked_before_playing(tmp_path, monkeypatch):
+    assert save_path_problem(str(tmp_path / "match.json")) is None
+    # A file named on its own is in the current folder, as given on the command line.
+    monkeypatch.chdir(tmp_path)
+    assert save_path_problem("match.json") is None
+    write_saved_match_file(base(), "match.json")
+    assert read(tmp_path / "match.json") == base()
+    (tmp_path / "match.json").unlink()
+    assert save_path_problem(str(tmp_path)) == f"{tmp_path} is a folder"
+    # A file that could be written over still needs a folder that takes a new file, which
+    # the save is written to first. Faked, so it runs as root too.
+    (tmp_path / "match.json").write_text("the last save")
+    real_access = os.access
+    monkeypatch.setattr(os, "access", lambda where, mode: (
+        not mode & os.W_OK if where == str(tmp_path) else real_access(where, mode)))
+    assert save_path_problem(str(tmp_path / "match.json")) == \
+        f"{tmp_path} can't take a new file, which saving writes first"
+
+
+@pytest.mark.parametrize("file, error", [
+    (io.StringIO('{"type": "saved_match"'), "JSONDecodeError"),
+    # Not UTF-8, such as a program given by mistake.
+    (io.TextIOWrapper(io.BytesIO(b"\xcf\xfa\xed\xfe\x07\x00"), encoding="utf-8"),
+     "UnicodeDecodeError"),
+    # Nested too deeply for json to follow.
+    (io.StringIO("[" * 100_000), "RecursionError"),
+    # A number with more digits than Python reads.
+    (io.StringIO('{"format": ' + "1" * 5000 + "}"), "ValueError"),
+])
+def test_a_file_that_isnt_json_that_can_be_read_is_refused(file, error):
+    with pytest.raises(SavedMatchError, match=f"^Can't restore this match: it isn't JSON that "
+                                              f"can be read \\({error}: "):
+        read_saved_match(file)
 
 
 class Sizes:
@@ -607,10 +768,10 @@ def test_seats_saved_without_a_bot_need_their_agents_and_only_those():
     match = Match(seats, 100, 1, 2, rng=random.Random(3))
     match.play_hand()
     saved = save_match(match, {"Bot": "random"})
-    with pytest.raises(ValueError, match="Human, Fuzz were saved without an agent, so agents "
-                                         "needs one for each"):
+    with pytest.raises(ValueError, match="These seats were saved without an agent, so agents "
+                                         "needs one for each: Human, Fuzz\\."):
         restore_match(saved)
-    with pytest.raises(ValueError, match="Fuzz were saved without an agent"):
+    with pytest.raises(ValueError, match="needs one for each: Fuzz\\."):
         restore_match(saved, {"Human": seats[0][1]})
     with pytest.raises(ValueError, match="agents has Bot, but only seats saved without a bot "
                                          "take one: Human, Fuzz"):

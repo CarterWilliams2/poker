@@ -1,11 +1,10 @@
 import argparse
 import random
-from benchmarking import json_path_problem
 from game import Action
 from match import Match, MIN_PLAYERS, MAX_PLAYERS
 from random_agent import RandomAgent
 from saved_match import (SavedMatchError, read_saved_match, restore_match, save_match,
-                         write_saved_match)
+                         save_path_problem, write_saved_match_file)
 
 def main():
     parser = argparse.ArgumentParser(description="Watch random bots play each other.")
@@ -26,16 +25,21 @@ def main():
     args = parser.parse_args()
     if not MIN_PLAYERS <= args.players <= MAX_PLAYERS:
         parser.error(f"--players must be {MIN_PLAYERS} to {MAX_PLAYERS}")
+    if args.max_hands is not None and args.max_hands < 1:
+        parser.error("--max-hands must be at least 1")
     if (args.stop_after is None) != (args.save is None):
         parser.error("--stop-after and --save go together")
     if args.stop_after is not None and args.stop_after < 1:
         parser.error("--stop-after must be at least 1")
+    for option, value in (("--save", args.save), ("--resume", args.resume)):
+        if value == "":
+            parser.error(f"{option} needs a file name")
     # Checked before playing, so a bad path doesn't throw the match away at the end.
-    problem = args.save and json_path_problem(args.save)
+    problem = args.save is not None and save_path_problem(args.save)
     if problem:
         parser.error(f"can't save to --save: {problem}")
     saved = None
-    if args.resume:
+    if args.resume is not None:
         try:
             with open(args.resume, encoding="utf-8") as file:
                 saved = read_saved_match(file)
@@ -69,24 +73,29 @@ def main():
         match = Match(seats, args.chips, small_blind=1, big_blind=2, on_action=on_action,
                       rng=random.Random(rng.random()))
         max_hands = args.max_hands
+        # Every seat is a random bot, saved as one, so it's rebuilt by name when resumed.
+        bots = {name: "random" for name, _ in seats}
     else:
         try:
             match = restore_match(saved, on_action=on_action)
-        except SavedMatchError as error:
+        except ValueError as error:
             parser.error(f"can't resume {args.resume}: {error}")
         max_hands = saved["max_hands"]
+        # Saved again as the bots they were saved as.
+        bots = {seat["name"]: seat["bot"]["name"] for seat in saved["seats"]}
         print(f"Resuming {args.resume} after {match.hands_played} hands.")
     # Anyone out before a resume was reported before the save.
     reported = {player.name for player in match.eliminated}
-    limit = args.stop_after if args.stop_after is not None else max_hands
-    if max_hands is not None and limit is not None:
-        limit = min(limit, max_hands)
-    standings = match.run(limit, on_hand)
-    if args.save and not (match.is_over() or match.hands_played == max_hands):
-        # Every seat is a random bot, rebuilt by name when the match is resumed.
-        bots = {player.name: "random" for player in match.players}
-        with open(args.save, "w", encoding="utf-8", newline="\n") as file:
-            write_saved_match(save_match(match, bots, max_hands), file)
+    # Stopped with stop_after, the match isn't finished, and there's no MatchOver to carry on
+    # past.
+    standings = match.run(max_hands, on_hand, stop_after=args.stop_after)
+    if args.save is not None and not match.finished:
+        try:
+            # The save is made in full before the file is touched, and the file is replaced
+            # all at once, so a failure leaves whatever was there, such as the save resumed.
+            write_saved_match_file(save_match(match, bots, max_hands), args.save)
+        except (ValueError, TypeError, OSError) as error:
+            parser.error(f"can't save to {args.save}: {error}")
         print(f"\nSaved after {match.hands_played} hands to {args.save}. Carry on with "
               f"--resume {args.save}.")
         return

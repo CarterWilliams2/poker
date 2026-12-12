@@ -3,14 +3,19 @@ would have: the same cards, the same decisions, the same events and hand history
 the same standings.
 
 save_match turns a Match into a dict that json can write, and restore_match turns one back
-into a Match ready for its next hand. write_saved_match and read_saved_match put one in a file
-and read it back. To keep adding to the same hand history file, open it for appending and call
+into a Match ready for its next hand. write_saved_match and read_saved_match put one in an open
+file and read it back, and write_saved_match_file saves one to a path without losing what was
+there if it fails part way, which save_path_problem checks it can do before playing. To keep
+adding to the same hand history file, open it for appending and call
 HandHistoryWriter.resume_match with the match's number in the file, which info can keep.
 
-Only between hands: save_match refuses a match part way through a hand, such as from an
-on_event callback, or one a hand stopped part way through with an error. A restored match
-doesn't have the last hand's details, such as game.payouts, game.seated and the board, which
-are empty as before a first hand. The hand history has them.
+Only between hands, and only before the match is over. Stop a match to save it between
+play_hand calls, or with Match.run's stop_after. Match.run without stop_after plays to the end
+and reports a MatchOver, so carrying the match on would report the end twice, and save_match
+refuses a match run has finished. It also refuses a match part way through a hand, such as
+from an on_event callback, or one a hand stopped part way through with an error. A restored
+match doesn't have the last hand's details, such as game.payouts, game.seated and the board,
+which are empty as before a first hand. The hand history has them.
 
 Agents
 ------
@@ -52,7 +57,9 @@ bumps it. The keys, in the order they're written:
     last_big_blind  who posted the big blind last hand, or null before the first hand
     deck_random     the random source that shuffles the deck
     info            anything else the caller saved, such as {"history_match": 1}, or {}
-    checksum        the SHA-256 of the rest, in hex (see checksum)
+    checksum        the SHA-256 of the rest, in hex (see checksum). It catches a file
+                    changed by accident, by a slip while editing it or damage to it. Anyone can
+                    work it out again, so it's no seal against a change made on purpose.
 
 A random source is random.Random.getstate() as {"state", "position", "gauss_next"}: state is
 its 624 32-bit words as one string of 4,992 lower-case hex digits, position how far through
@@ -60,17 +67,23 @@ them it is, from 0 to 624, and gauss_next the number its next gauss() call retur
 
 Restoring checks the whole file and raises SavedMatchError, saying what's wrong, rather than
 play a match that couldn't have been saved: a key missing or extra, a value of the wrong kind,
-a checksum that doesn't match, as when the file has been edited, or a match that doesn't add
-up, such as a busted player with chips.
+a checksum that doesn't match, a random source that would only ever give zeros, or a match
+that doesn't add up, such as a busted player with chips. save_match runs the same checks on
+what it makes, so it never saves a match that couldn't be restored.
 """
+import contextlib
 import hashlib
+import io
 import json
+import os
 import random
 import re
+import shutil
+import tempfile
 from typing import IO, Callable
 from agent import Agent
 from agents import BOTS
-from benchmarking import describe_bot
+from benchmarking import describe_bot, json_path_problem
 from blinds import BlindLevel, BlindSchedule
 from game import Action, Game
 from match import MAX_PLAYERS, MIN_PLAYERS, Match, MatchEvent
@@ -103,12 +116,17 @@ def save_match(match: Match, bots: dict[str, str] | None = None, max_hands: int 
     max_hands is kept for running the restored match, and info, which json must be able to
     write, for anything else, such as the match's number in a hand history.
 
-    Raises ValueError for a match part way through a hand, a seat that can't be saved as the
-    bot named, random sources that are shared, or a bad max_hands or info, and describe_bot's
-    TypeError for a bot it can't describe."""
+    Raises ValueError for a match part way through a hand or that run has finished, a seat
+    that can't be saved as the bot named, random sources that are shared, a bad max_hands or
+    info, or anything else restore_match would refuse, such as a seat with no name, and
+    describe_bot's TypeError for a bot it can't describe."""
     bots = dict(bots or {})
     if match.hand_in_progress:
         raise ValueError("Can't save a match part way through a hand. Save it between hands.")
+    if match.finished:
+        raise ValueError("Can't save a match that run has finished: its MatchOver is out, so "
+                         "carrying it on would report the end twice. Stop it with run's "
+                         "stop_after, or between play_hand calls.")
     agents = match.agents
     unknown = [name for name in bots if name not in agents]
     if unknown:
@@ -145,6 +163,12 @@ def save_match(match: Match, bots: dict[str, str] | None = None, max_hands: int 
         "info": info,
     }
     saved["checksum"] = checksum(saved)
+    try:
+        _check(saved)
+    except SavedMatchError as error:
+        why = str(error).removeprefix(_REFUSED)
+        raise ValueError(f"Can't save this match, since restoring it would fail: {why}") \
+            from error
     return saved
 
 
@@ -165,8 +189,8 @@ def restore_match(saved: dict, agents: dict[str, Agent] | None = None,
     missing = [name for name in needed if name not in agents]
     extra = [name for name in agents if name not in needed]
     if missing:
-        raise ValueError(f"{', '.join(missing)} were saved without an agent, so agents needs "
-                         f"one for each.")
+        raise ValueError(f"These seats were saved without an agent, so agents needs one for "
+                         f"each: {', '.join(missing)}.")
     if extra:
         raise ValueError(f"agents has {', '.join(extra)}, but only seats saved without a bot "
                          f"take one: {', '.join(needed) or 'none here'}.")
@@ -194,11 +218,54 @@ def write_saved_match(saved: dict, file: IO[str]):
 
 def read_saved_match(file: IO[str]):
     """Reads a saved match from an open text file, for restore_match, which checks it. Raises
-    SavedMatchError if it isn't JSON."""
+    SavedMatchError if it isn't JSON that can be read: not text in the file's encoding,
+    nested too deeply, or with a number too long to read."""
     try:
         return json.load(file)
-    except json.JSONDecodeError as error:
-        raise SavedMatchError(f"Can't restore this match: it isn't JSON ({error}).") from error
+    except (ValueError, RecursionError) as error:
+        raise SavedMatchError(f"Can't restore this match: it isn't JSON that can be read "
+                              f"({type(error).__name__}: {error}).") from error
+
+
+def save_path_problem(path: str):
+    """Why write_saved_match_file couldn't save to path, or None if it can: any reason
+    benchmarking.json_path_problem gives, or a folder that can't take a new file, which the
+    save is written to first. Ask before playing, so a bad path doesn't lose the match."""
+    problem = json_path_problem(path)
+    if problem:
+        return problem
+    folder = os.path.dirname(_target(path))
+    if not os.access(folder, os.W_OK | os.X_OK):
+        return f"{folder} can't take a new file, which saving writes first"
+    return None
+
+
+def write_saved_match_file(saved: dict, path: str):
+    """Writes a saved match to the file at path, as write_saved_match does, all at once: to a
+    new file in the same folder, which then takes path's place. So if anything goes wrong,
+    whatever was at path is left as it was, such as the save a match was resumed from. A
+    file already at path keeps its permissions, and a link is written through, to the file
+    it leads to."""
+    text = io.StringIO()
+    write_saved_match(saved, text)
+    target = _target(path)
+    handle, temporary = tempfile.mkstemp(prefix=".saved-match-", suffix=".tmp",
+                                         dir=os.path.dirname(target))
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
+            file.write(text.getvalue())
+        if os.path.exists(target):
+            shutil.copymode(target, temporary)
+        os.replace(temporary, target)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(temporary)
+        raise
+
+
+def _target(path: str):
+    """The file writing to path writes to, through a link, as an absolute path."""
+    return os.path.abspath(os.path.realpath(path) if os.path.islink(path) else path)
 
 
 def checksum(saved: dict):
@@ -286,8 +353,11 @@ def _schedule(saved: dict):
                          saved["hands_per_level"])
 
 
+_REFUSED = "Can't restore this match: "
+
+
 def _fail(message: str):
-    raise SavedMatchError(f"Can't restore this match: {message}.")
+    raise SavedMatchError(f"{_REFUSED}{message}.")
 
 
 def _expect(condition: bool, message: str):
@@ -395,6 +465,10 @@ def _check_random(saved, what: str):
     state, position, gauss_next = saved["state"], saved["position"], saved["gauss_next"]
     _expect(isinstance(state, str) and re.fullmatch(f"[0-9a-f]{{{8 * _WORDS}}}", state),
             f"{what}'s state isn't {8 * _WORDS} hex digits")
+    # Only the top bit of the first word is part of the generator's state. With that and every
+    # other word zero, it only ever gives zeros, which can leave equity sampling for ever.
+    _expect(int(state[0], 16) >= 8 or state[8:].strip("0"),
+            f"{what}'s state is all zeros, so it would only ever give zeros")
     _expect(_is_int(position) and position <= _WORDS,
             f"{what}'s position is {position!r}, not 0 to {_WORDS}")
     _expect(gauss_next is None or type(gauss_next) is float,

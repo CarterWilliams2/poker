@@ -75,6 +75,7 @@ class Match:
         # Busted players, in the order they ran out of chips.
         self.eliminated: list[Player] = []
         self._in_hand = False
+        self._finished = False
 
     @property
     def agents(self):
@@ -86,6 +87,12 @@ class Match:
         """Whether play_hand is part way through a hand. It stays True after a hand that
         stopped with an error, since the match can't carry on from part way through."""
         return self._in_hand
+
+    @property
+    def finished(self):
+        """Whether run has played the match to its end, and reported a MatchOver to on_event.
+        A match run stopped with stop_after, or that's played with play_hand, isn't finished."""
+        return self._finished
 
     def _decide(self, player: Player, game: Game):
         action, amount = self._agents[player](TableView.for_player(player, game))
@@ -124,12 +131,20 @@ class Match:
         return results
 
     def run(self, max_hands: int | None = None,
-            on_hand: Callable[[int, list[tuple[int, list[Player]]]], None] | None = None):
-        """Plays until one player is left or max_hands is reached, and returns the standings."""
+            on_hand: Callable[[int, list[tuple[int, list[Player]]]], None] | None = None,
+            stop_after: int | None = None):
+        """Plays until one player is left or max_hands is reached, and returns the standings.
+
+        stop_after, if given, stops sooner, once that many hands in all have been played,
+        without a MatchOver, since the match isn't over. Stopped that way, or between
+        play_hand calls, a match can be saved and carried on later (see saved_match)."""
         while not self.is_over() and (max_hands is None or self.hands_played < max_hands):
+            if stop_after is not None and self.hands_played >= stop_after:
+                return self.standings()
             results = self.play_hand()
             if on_hand:
                 on_hand(self.hands_played, results)
+        self._finished = True
         standings = self.standings()
         if self._on_event is not None:
             self._on_event(MatchOver(self.hands_played,
