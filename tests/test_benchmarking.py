@@ -104,6 +104,27 @@ def test_an_agent_that_doesnt_keep_its_settings_cant_be_described(monkeypatch):
         describe_bot("forgetful")
 
 
+class Picky:
+    """Keeps a setting JSON can't save."""
+
+    def __init__(self, rng=None, hands=frozenset({"AA"})):
+        self._hands = hands
+
+    def __call__(self, view):
+        return Action.FOLD, 0
+
+
+@pytest.mark.parametrize("build, message", [
+    (Picky, r"Can't describe picky: its hands, frozenset\(\{'AA'\}\), isn't something JSON "
+            r"can save"),
+    (functools.partial(Picky, hands=math.nan), "Can't describe picky: its hands, nan, isn't"),
+])
+def test_an_agent_with_a_setting_json_cant_save_cant_be_described(monkeypatch, build, message):
+    monkeypatch.setitem(BOTS, "picky", Bot("Picky.", build))
+    with pytest.raises(TypeError, match=message):
+        describe_bot("picky")
+
+
 @pytest.mark.parametrize("name", list(BOTS))
 def test_each_bot_lists_every_setting_it_is_built_with(name):
     # Bot.settings are what a bot passes beyond its class's defaults, so with the defaults
@@ -274,16 +295,18 @@ def test_the_bot_seat_name_cant_be_taken_by_an_opponent(monkeypatch):
     assert seen == []
 
 
-@pytest.mark.parametrize("opponents", [("forgetful", "calling"), ("calling", "forgetful")])
+@pytest.mark.parametrize("opponents", [("odd", "calling"), ("calling", "odd")])
+@pytest.mark.parametrize("odd", [Forgetful, Picky])
 def test_an_opponent_that_cant_be_described_is_refused_before_anything_is_played(monkeypatch,
-                                                                                   opponents):
+                                                                                   opponents,
+                                                                                   odd):
     # Its result couldn't be saved, so finding out at the end would throw the whole run away.
-    monkeypatch.setitem(BOTS, "forgetful", Bot("Forgets.", Forgetful))
-    monkeypatch.setitem(AGENTS, "forgetful", Forgetful)
+    monkeypatch.setitem(BOTS, "odd", Bot("Odd.", odd))
+    monkeypatch.setitem(AGENTS, "odd", odd)
     seen = []
-    with pytest.raises(TypeError, match="Can't describe forgetful"):
+    with pytest.raises(TypeError, match="Can't describe odd"):
         run_benchmark(AGENTS["random"], "random", suite=SMALL + (
-            Matchup("table with forgetful", opponents, 10, 1),), on_matchup=seen.append)
+            Matchup("table with odd", opponents, 10, 1),), on_matchup=seen.append)
     assert seen == []
 
 
@@ -344,6 +367,25 @@ not_on_windows = pytest.mark.skipif(
 not_as_root = pytest.mark.skipif(
     sys.platform != "win32" and os.geteuid() == 0,
     reason="os.access says root can write anywhere, whatever the permission bits say")
+
+
+@not_on_windows
+def test_a_link_is_checked_where_it_leads(tmp_path):
+    # Writing through a link makes the file it links to, if it's not there yet, so that's the
+    # file and folder that count. Windows needs special permission to make links.
+    missing = tmp_path / "missing" / "result.json"
+    os.symlink(missing, tmp_path / "lost.json")
+    assert json_path_problem(str(tmp_path / "lost.json")) == f"there's no folder {missing.parent}"
+    # The premise: writing through it fails.
+    with pytest.raises(FileNotFoundError):
+        (tmp_path / "lost.json").write_text("{}")
+    os.symlink(tmp_path / "new.json", tmp_path / "ahead.json")
+    assert json_path_problem(str(tmp_path / "ahead.json")) is None
+    (tmp_path / "ahead.json").write_text("{}")
+    assert (tmp_path / "new.json").read_text() == "{}"
+    assert json_path_problem(str(tmp_path / "ahead.json")) is None
+    os.symlink(tmp_path, tmp_path / "folder")
+    assert json_path_problem(str(tmp_path / "folder")) == f"{tmp_path / 'folder'} is a folder"
 
 
 @pytest.mark.parametrize("mode, existing, refused", [

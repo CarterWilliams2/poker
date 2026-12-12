@@ -260,6 +260,40 @@ class Game:
         return list(self._seated)
 
     @property
+    def button(self):
+        """The player on the button this hand, or last hand between hands, or None before the
+        first hand. They may have run out of chips since."""
+        return self._players[self._dealer_index] if self._dealer_index >= 0 else None
+
+    @property
+    def last_big_blind(self):
+        """The player who posted the big blind this hand, or last hand between hands, or None
+        before the first hand. Heads-up, they take the button next hand if still in."""
+        return self._last_big_blind
+
+    @property
+    def rng(self):
+        """The random source that shuffles the deck."""
+        return self._deck.rng
+
+    def resume(self, hands_started: int, button: Player | None, last_big_blind: Player | None):
+        """Sets a new game up to carry on from a saved one, between hands (see saved_match):
+        hands_started hands have been played, the last with button on the button and
+        last_big_blind posting the big blind, both None if there wasn't one. The deck's random
+        source and the players' stacks are set up by whoever made the game."""
+        if self._hands_started:
+            raise ValueError("Only a game that hasn't started a hand can resume a saved one.")
+        for player in (button, last_big_blind):
+            if player is not None and player not in self._players:
+                raise ValueError(f"{player.name} isn't playing in this game.")
+        self._hands_started = hands_started
+        self._dealer_index = self._players.index(button) if button is not None else -1
+        self._last_big_blind = last_big_blind
+        # As after the last hand, which a level only changes after.
+        self._level = self._schedule.level(max(hands_started, 1))
+        self._stakes = self._schedule.stakes(max(hands_started, 1))
+
+    @property
     def history(self):
         return list(self._history)
 

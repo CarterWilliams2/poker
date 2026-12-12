@@ -173,8 +173,9 @@ def _check_suite(suite: tuple[Matchup, ...]):
         # With one deal there's no spread to measure, so no interval.
         if matchup.deals < 2:
             raise ValueError(f"{matchup.name} needs at least 2 deals, got {matchup.deals}.")
-        # The result describes every opponent, so one that can't be described is refused now,
-        # with describe_bot's TypeError, rather than once the whole suite has been played.
+        # The result describes every opponent, so one that can't be described, or whose
+        # settings JSON can't save, is refused now, with describe_bot's TypeError, rather than
+        # once the whole suite has been played.
         for opponent in matchup.opponents:
             describe_bot(opponent)
 
@@ -189,7 +190,8 @@ def describe_bot(name: str):
     functools.partial, or inside a function. That relies on every agent keeping each argument
     its class takes, other than rng, as an attribute of the same name with a leading
     underscore, as HandStrengthAgent keeps preflop_call as _preflop_call. An agent that
-    doesn't is refused with a TypeError rather than described without that setting."""
+    doesn't is refused with a TypeError rather than described without that setting, and so is
+    a setting JSON can't save, since the description goes into results that are saved."""
     agent = BOTS[name].build(random.Random(0))
     kind = type(agent)
     settings = {}
@@ -199,19 +201,28 @@ def describe_bot(name: str):
         if not hasattr(agent, f"_{parameter}"):
             raise TypeError(f"Can't describe {name}: its {kind.__name__} takes {parameter} but "
                             f"doesn't keep it as _{parameter}.")
-        settings[parameter] = getattr(agent, f"_{parameter}")
+        value = getattr(agent, f"_{parameter}")
+        try:
+            json.dumps(value, allow_nan=False)
+        except (TypeError, ValueError) as error:
+            raise TypeError(f"Can't describe {name}: its {parameter}, {value!r}, isn't something "
+                            f"JSON can save.") from error
+        settings[parameter] = value
     return {"agent": kind.__name__, "settings": settings}
 
 
 def json_path_problem(path: str):
     """Why a result couldn't be saved to path, or None if it can. benchmark.py asks before
     playing, so a bad --json path doesn't throw a whole run away at the end."""
-    folder = os.path.dirname(os.path.abspath(path))
-    if os.path.isdir(path):
+    # A link is written through, to the file it links to, which needn't exist yet but needs a
+    # folder that does.
+    target = os.path.realpath(path) if os.path.islink(path) else path
+    folder = os.path.dirname(os.path.abspath(target))
+    if os.path.isdir(target):
         return f"{path} is a folder"
     if not os.path.isdir(folder):
         return f"there's no folder {folder}"
-    if os.path.exists(path):
+    if os.path.exists(target):
         # Writing over a file only needs write permission on the file, whatever its folder's.
         return None if os.access(path, os.W_OK) else f"{path} can't be written to"
     # Making a file needs write permission on its folder, and search (execute) permission too.

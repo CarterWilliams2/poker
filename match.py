@@ -50,6 +50,8 @@ class Match:
     finishes. Events carry every player's hole cards, folded players' included, so whatever
     shows them to a player must hide the cards that player shouldn't see. If on_event raises,
     the match stops there, part way through updating its state, so don't keep using it.
+
+    saved_match saves a match between hands and restores it to play on exactly as it would have.
     """
 
     def __init__(self, seats: list[tuple[str, Agent]], starting_chips: int,
@@ -72,6 +74,25 @@ class Match:
         self.hands_played = 0
         # Busted players, in the order they ran out of chips.
         self.eliminated: list[Player] = []
+        self._in_hand = False
+        self._finished = False
+
+    @property
+    def agents(self):
+        """Each player's agent, by name in seat order."""
+        return {player.name: agent for player, agent in self._agents.items()}
+
+    @property
+    def hand_in_progress(self):
+        """Whether play_hand is part way through a hand. It stays True after a hand that
+        stopped with an error, since the match can't carry on from part way through."""
+        return self._in_hand
+
+    @property
+    def finished(self):
+        """Whether run has played the match to its end, and reported a MatchOver to on_event.
+        A match run stopped with stop_after, or that's played with play_hand, isn't finished."""
+        return self._finished
 
     def _decide(self, player: Player, game: Game):
         action, amount = self._agents[player](TableView.for_player(player, game))
@@ -88,6 +109,7 @@ class Match:
         """Plays one hand and returns the pots as (amount, winners) pairs. game.payouts has the
         same pots with more detail, such as who could win each one. Afterwards, every agent
         dealt in that has a hand_over method is told how the hand went."""
+        self._in_hand = True
         chips_before = {player: player.chips for player in self.players}
         results = self.game.play_hand()
         self.hands_played += 1
@@ -105,15 +127,24 @@ class Match:
             for player in busted:
                 place = len(self.players) - self.eliminated.index(player)
                 self._on_event(PlayerBusted(player.name, place))
+        self._in_hand = False
         return results
 
     def run(self, max_hands: int | None = None,
-            on_hand: Callable[[int, list[tuple[int, list[Player]]]], None] | None = None):
-        """Plays until one player is left or max_hands is reached, and returns the standings."""
+            on_hand: Callable[[int, list[tuple[int, list[Player]]]], None] | None = None,
+            stop_after: int | None = None):
+        """Plays until one player is left or max_hands is reached, and returns the standings.
+
+        stop_after, if given, stops sooner, once that many hands in all have been played,
+        without a MatchOver, since the match isn't over. Stopped that way, or between
+        play_hand calls, a match can be saved and carried on later (see saved_match)."""
         while not self.is_over() and (max_hands is None or self.hands_played < max_hands):
+            if stop_after is not None and self.hands_played >= stop_after:
+                return self.standings()
             results = self.play_hand()
             if on_hand:
                 on_hand(self.hands_played, results)
+        self._finished = True
         standings = self.standings()
         if self._on_event is not None:
             self._on_event(MatchOver(self.hands_played,
