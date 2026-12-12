@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { handLog, type HandLog } from './log.ts'
+import { handLog, handResult, type HandLog } from './log.ts'
 import type { TableMessage } from './protocol.ts'
 
 // Every recorded match, as the server sent it.
@@ -214,4 +214,107 @@ test('says what you did as you would say it', () => {
       / (posts|calls|raises|bets|checks|folds|shows|gets|wins|is) /,
     )
   }
+})
+
+// Where each hand ends in the recorded game you played, by hand number: its last message.
+const ENDS = Object.fromEntries(
+  PLAYING.flatMap((message, index) =>
+    ['hand_start', 'match_over'].includes(PLAYING[index + 1]?.type) && message.table.hand > 0
+      ? [[message.table.hand, index]]
+      : [],
+  ),
+)
+
+test('a hand lost at a showdown names the winner, their hand and what it cost you', () => {
+  expect(handResult(PLAYING, ENDS[1])).toEqual({
+    hand: 1,
+    lines: ['Calling 3 wins 21 with a Full House'],
+    you: { chips: 10, net: -10 },
+  })
+})
+
+test('a hand you win says so as you would, and what you won overall', () => {
+  expect(handResult(PLAYING, ENDS[2])).toEqual({
+    hand: 2,
+    lines: ['You win 4 with Two Pair'],
+    you: { chips: 12, net: 2 },
+  })
+})
+
+test('lists every bet that went back, every pot and every player out, in order', () => {
+  expect(handResult(PLAYING, ENDS[4])).toEqual({
+    hand: 4,
+    lines: [
+      'Random 2 gets back 10 that nobody called',
+      'You win 30 from the main pot with a Pair',
+      'You win 2 from side pot 1 with a Pair',
+      'Calling 3 is out, in 3rd place',
+    ],
+    you: { chips: 32, net: 21 },
+  })
+})
+
+test('a hand won with everyone else folded names no hand, and counts the blind you lost', () => {
+  expect(handResult(PLAYING, ENDS[5]).lines).toEqual([
+    'You get back 1 that nobody called',
+    'You win 2',
+  ])
+  expect(handResult(PLAYING, ENDS[5]).you).toEqual({ chips: 33, net: 1 })
+  expect(handResult(PLAYING, ENDS[6])).toEqual({
+    hand: 6,
+    lines: ['Random 2 gets back 1 that nobody called', 'Random 2 wins 2'],
+    you: { chips: 32, net: -1 },
+  })
+})
+
+test('a split pot names the hand its winners share', () => {
+  const index = SIX_SEATS.findIndex((message) => message.type === 'pot')
+  const { lines } = handResult(SIX_SEATS, index)
+  expect(lines).toEqual([
+    'Random 2, Random 3, Random 4, Random 5, Calling 6 and Aggressive 1 split 120 with a Flush',
+  ])
+})
+
+test('a hand watched from no seat of your own has nothing to say about your chips', () => {
+  expect(handResult(SPLIT_POT, 28)).toEqual({
+    hand: (SPLIT_POT[28] as TableMessage).table.hand,
+    lines: [
+      'Calling 3 wins 27 from the main pot with a Straight',
+      'Calling 3 wins 2 from side pot 1 with a Straight',
+      'Random 2 is out, in 3rd place',
+      'Random 1 is out, in 2nd place',
+    ],
+    you: null,
+  })
+})
+
+test('every hand in every sample ends with a line for each pot, bet back and player out', () => {
+  for (const messages of Object.values(SAMPLES)) {
+    messages.forEach((message, index) => {
+      const next = messages[index + 1]
+      if (message.table.hand === 0 || (next && next.type !== 'hand_start')) return
+      let start = index
+      while (messages[start].type !== 'hand_start') start--
+      const ending = messages
+        .slice(start, index + 1)
+        .filter(({ type }) => ['returned', 'pot', 'busted'].includes(type))
+      expect(handResult(messages, index).lines).toHaveLength(ending.length)
+      // A hand only ends once its last pot is won.
+      expect(ending.some(({ type }) => type === 'pot')).toBe(true)
+    })
+  }
+})
+
+test('what every hand of the recorded game did to your chips, from 20 down to none', () => {
+  const yours = Object.values(ENDS).map((index) => handResult(PLAYING, index).you)
+  expect(yours).toEqual([
+    { chips: 10, net: -10 },
+    { chips: 12, net: 2 },
+    { chips: 11, net: -1 },
+    { chips: 32, net: 21 },
+    { chips: 33, net: 1 },
+    { chips: 32, net: -1 },
+    { chips: 4, net: -28 },
+    { chips: 0, net: -4 },
+  ])
 })

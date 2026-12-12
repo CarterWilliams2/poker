@@ -3,7 +3,8 @@ import { StrictMode } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { pauseAfter } from './events.ts'
 import { FakeSocket, sockets, useFakeSockets } from './fakeSocket.ts'
-import Play, { PlayGame } from './Play.tsx'
+import { handResult } from './log.ts'
+import Play, { PlayGame, resultPause, yourNet } from './Play.tsx'
 import type { ActionMessage, PlaySettings, TableMessage, YourTurnMessage } from './protocol.ts'
 import PLAYING from '../../fixtures/playing.json'
 
@@ -38,12 +39,47 @@ function playing() {
 const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms))
 
 // Sends the game's messages from `from` up to and including the next your_turn, the way the server
-// does before it waits for your move, and plays them all. Returns where the next ones start.
+// does before it waits for your move, and plays them all, choosing the next hand whenever a hand
+// ends on the way. Returns where the next ones start.
 function serveTurn(from: number) {
   const turn = TURNS.find((index) => index >= from)!
   for (const message of GAME.slice(from, turn + 1)) sockets[0].receive(message)
-  for (const message of GAME.slice(from, turn)) wait(pauseAfter(message))
+  for (const message of GAME.slice(from, turn)) {
+    wait(pauseAfter(message))
+    if (nextHandButton()) click('Next hand')
+  }
   return turn + 1
+}
+
+const nextHandButton = () => screen.queryByRole('button', { name: 'Next hand' })
+// The box over the table that says how the last hand went, as its lines of text.
+const result = () => {
+  const box = screen.queryByRole('region', { name: /^Hand \d+$/ })
+  return box && [...box.querySelectorAll('h2, li, p')].map((line) => line.textContent)
+}
+// Each hand's last message, by hand number.
+const ENDS = Object.fromEntries(
+  GAME.flatMap((message, index) =>
+    GAME[index + 1]?.type === 'hand_start' && message.table.hand > 0
+      ? [[message.table.hand, index]]
+      : [],
+  ),
+)
+
+// Sends the whole game at once from `from`, as if every move had been made already, and plays it
+// up to the end of the hand whose number is hand, where its last message has just shown.
+function playToEndOf(hand: number, from = 0) {
+  for (const message of GAME.slice(from)) sockets[0].receive(message)
+  for (const message of GAME.slice(0, ENDS[hand])) {
+    wait(pauseAfter(message))
+    if (nextHandButton()) click('Next hand')
+  }
+}
+
+// Starts the game and turns Auto-continue on, which it offers once the game has started.
+function withAutoContinue() {
+  sockets[0].receive(GAME[0])
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Auto-continue' }))
 }
 
 const status = () => screen.getByRole('heading', { name: 'Play' }).nextElementSibling!.textContent
@@ -364,4 +400,245 @@ test('when you win at a showdown, your cards that played are picked out', () => 
   expect(within(you).getByTitle('Hand').className).toBe('bubble latest')
   expect(document.querySelector('.payout')!.textContent).toMatch(/^You win \d+/)
   expect(you.querySelectorAll('.card.best').length).toBeGreaterThan(0)
+})
+
+test('after each hand, how it went shows over the table until you choose the next hand', () => {
+  playing()
+  playToEndOf(1)
+  // The last pot is paid first, with time to see who won it.
+  expect(document.querySelector('.payout')!.textContent).toBe('Calling 3 wins 21')
+  expect(result()).toBeNull()
+  wait(pauseAfter(GAME[ENDS[1]]))
+  expect(result()).toEqual([
+    'Hand 1',
+    'Calling 3 wins 21 with a Full House',
+    'Down 10 this hand: you have 10 chips.',
+  ])
+  // However long you take, the next hand waits for you.
+  wait(60_000)
+  expect(status()).toBe('Hand 1')
+  const log = screen.getByRole('complementary', { name: 'Hand log' })
+  expect(within(log).getByRole('heading', { level: 2 }).textContent).toBe('Hand 1')
+  click('Next hand')
+  expect(status()).toBe('Hand 2')
+  expect(result()).toBeNull()
+  expect(nextHandButton()).toBeNull()
+})
+
+test('the result lists every bet back, pot and player out, and says what you won', () => {
+  playing()
+  playToEndOf(4)
+  wait(pauseAfter(GAME[ENDS[4]]))
+  expect(result()).toEqual([
+    'Hand 4',
+    'Random 2 gets back 10 that nobody called',
+    'You win 30 from the main pot with a Pair',
+    'You win 2 from side pot 1 with a Pair',
+    'Calling 3 is out, in 3rd place',
+    'Up 21 this hand: you have 32 chips.',
+  ])
+})
+
+test('says what a hand did to your chips, up, down or even', () => {
+  expect(yourNet({ chips: 32, net: 21 })).toBe('Up 21 this hand: you have 32 chips.')
+  expect(yourNet({ chips: 10, net: -10 })).toBe('Down 10 this hand: you have 10 chips.')
+  expect(yourNet({ chips: 20, net: 0 })).toBe('Even this hand: you have 20 chips.')
+  expect(yourNet({ chips: 1, net: -19 })).toBe('Down 19 this hand: you have 1 chip.')
+})
+
+test('nothing stops the game before its first hand, or between its last and the end', () => {
+  playing()
+  for (const message of GAME) sockets[0].receive(message)
+  wait(pauseAfter(GAME[0]))
+  expect(status()).toBe('Hand 1')
+  expect(nextHandButton()).toBeNull()
+  for (const message of GAME.slice(1, -1)) {
+    wait(pauseAfter(message))
+    // Every hand but the last, the eighth, stops for you to choose the next.
+    if (message.table.hand < 8) {
+      if (nextHandButton()) click('Next hand')
+    } else {
+      expect(nextHandButton()).toBeNull()
+    }
+  }
+  expect(status()).toBe('You finished 2nd after 8 hands')
+  expect(result()).toBeNull()
+})
+
+test('choosing the next hand while paused deals it, and stays paused', () => {
+  playing()
+  playToEndOf(1)
+  wait(pauseAfter(GAME[ENDS[1]]))
+  click('Pause')
+  click('Next hand')
+  expect(status()).toBe('Hand 2')
+  wait(60_000)
+  expect(GAME[ENDS[1] + 2].type).toBe('action')
+  expect(screen.queryByTitle('Last action')).toBeNull()
+})
+
+test('Step goes on to the next hand, without stopping for the result', () => {
+  playing()
+  playToEndOf(1)
+  click('Step')
+  expect(status()).toBe('Hand 2')
+  expect(result()).toBeNull()
+  expect(nextHandButton()).toBeNull()
+  // From the result too.
+  for (let at = ENDS[1] + 1; at < ENDS[2]; at++) click('Step')
+  click('Play')
+  wait(pauseAfter(GAME[ENDS[2]]))
+  expect(result()![0]).toBe('Hand 2')
+  click('Step')
+  expect(status()).toBe('Hand 3')
+})
+
+test('with Auto-continue on, the next hand comes by itself once the result has been read', () => {
+  playing()
+  withAutoContinue()
+  playToEndOf(1, 1)
+  wait(pauseAfter(GAME[ENDS[1]]))
+  const shown = resultPause(handResult(GAME, ENDS[1]))
+  wait(shown - 1)
+  expect(result()![0]).toBe('Hand 1')
+  wait(1)
+  expect(status()).toBe('Hand 2')
+  expect(result()).toBeNull()
+})
+
+test('a result with more to read stays up longer', () => {
+  expect(handResult(GAME, ENDS[4]).lines).toHaveLength(4)
+  expect(resultPause(handResult(GAME, ENDS[4]))).toBeGreaterThan(
+    resultPause(handResult(GAME, ENDS[1])),
+  )
+})
+
+test('Auto-continue waits while paused', () => {
+  playing()
+  withAutoContinue()
+  playToEndOf(1, 1)
+  wait(pauseAfter(GAME[ENDS[1]]))
+  click('Pause')
+  wait(60_000)
+  expect(result()![0]).toBe('Hand 1')
+  // The time it was up while paused counts, so it has been up long enough.
+  click('Play')
+  wait(0)
+  expect(status()).toBe('Hand 2')
+})
+
+test('a change of speed counts the time the result has already been up', () => {
+  playing()
+  withAutoContinue()
+  playToEndOf(1, 1)
+  wait(pauseAfter(GAME[ENDS[1]]))
+  const whole = resultPause(handResult(GAME, ENDS[1]))
+  wait(whole / 2 - 250)
+  click('2×')
+  // At 2× its whole wait is half as long, and all but 250 of that has gone.
+  wait(249)
+  expect(result()![0]).toBe('Hand 1')
+  wait(1)
+  expect(status()).toBe('Hand 2')
+})
+
+test('turning Auto-continue off while the result is up keeps it there', () => {
+  playing()
+  withAutoContinue()
+  playToEndOf(1, 1)
+  wait(pauseAfter(GAME[ENDS[1]]))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Auto-continue' }))
+  wait(60_000)
+  expect(result()![0]).toBe('Hand 1')
+})
+
+const yourMove = () => screen.getByRole('group', { name: 'Your move' })
+// Presses a button the way the keyboard does, from the button itself.
+function press(name: string) {
+  const button = screen.getByRole('button', { name })
+  button.focus()
+  fireEvent.click(button)
+}
+
+test('making a move keeps your place under the table, for the next Tab to find your next turn', () => {
+  playing()
+  serveTurn(0)
+  press('Call 2')
+  expect(moves()).toEqual([])
+  expect(document.activeElement).toBe(yourMove())
+})
+
+test('the result takes you to Next hand, which reads it out, and choosing it keeps your place', () => {
+  playing()
+  playToEndOf(1)
+  expect(document.activeElement).toBe(document.body)
+  wait(pauseAfter(GAME[ENDS[1]]))
+  const next = nextHandButton()!
+  expect(document.activeElement).toBe(next)
+  // A screen reader reads the result as what the button is about.
+  expect(next.getAttribute('aria-describedby')).toBe(
+    screen.getByRole('region', { name: 'Hand 1' }).id,
+  )
+  // The button reads out the result, so nothing else does.
+  expect(announced()).toBe('')
+  press('Next hand')
+  expect(document.activeElement).toBe(yourMove())
+})
+
+test('from your place under the table, the result takes you to Next hand too', () => {
+  playing()
+  playToEndOf(1)
+  yourMove().focus()
+  wait(pauseAfter(GAME[ENDS[1]]))
+  expect(document.activeElement).toBe(nextHandButton())
+})
+
+test('the result leaves you where you are when you are busy elsewhere on the page', () => {
+  playing()
+  playToEndOf(1)
+  const speed = screen.getByRole('button', { name: '2×' })
+  speed.focus()
+  wait(pauseAfter(GAME[ENDS[1]]))
+  expect(nextHandButton()).not.toBeNull()
+  expect(document.activeElement).toBe(speed)
+})
+
+test('when Auto-continue takes Next hand away from under you, you keep your place', () => {
+  playing()
+  withAutoContinue()
+  playToEndOf(1, 1)
+  wait(pauseAfter(GAME[ENDS[1]]))
+  expect(document.activeElement).toBe(nextHandButton())
+  wait(resultPause(handResult(GAME, ENDS[1])))
+  expect(status()).toBe('Hand 2')
+  expect(document.activeElement).toBe(yourMove())
+})
+
+const announced = () => screen.getByRole('status').textContent
+
+test('a result that leaves you where you are is announced, with where to go on', () => {
+  playing()
+  playToEndOf(1)
+  expect(announced()).toBe('')
+  screen.getByRole('button', { name: '2×' }).focus()
+  wait(pauseAfter(GAME[ENDS[1]]))
+  expect(announced()).toBe(
+    'Hand 1 over. Calling 3 wins 21 with a Full House. Down 10 this hand: you have 10 chips. ' +
+      'Next hand is below the table.',
+  )
+  click('Next hand')
+  expect(announced()).toBe('')
+})
+
+test('with Auto-continue on, the announcement leaves out Next hand, which comes by itself', () => {
+  playing()
+  withAutoContinue()
+  playToEndOf(1, 1)
+  screen.getByRole('checkbox', { name: 'Auto-continue' }).focus()
+  wait(pauseAfter(GAME[ENDS[1]]))
+  expect(announced()).toBe(
+    'Hand 1 over. Calling 3 wins 21 with a Full House. Down 10 this hand: you have 10 chips.',
+  )
+  wait(resultPause(handResult(GAME, ENDS[1])))
+  expect(announced()).toBe('')
 })

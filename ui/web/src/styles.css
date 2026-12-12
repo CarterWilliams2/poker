@@ -499,6 +499,89 @@ code {
   gap: 0.75rem;
   min-height: 3rem;
   padding-top: 0.5rem;
+  border-radius: 0.5rem;
+}
+
+/* Read out by screen readers, but not drawn. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Where you're put when the button you were on goes. */
+.your-move:focus-visible {
+  outline: 2px solid rgb(255 255 255 / 35%);
+  outline-offset: 2px;
+}
+
+/* How the last hand went, over the middle of the table between hands. It covers the pot, the
+   board and the line under it, and stays narrow enough to pass between the corner seats at every
+   table size, so longer lines wrap. */
+.hand-result {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: max-content;
+  min-width: 27em;
+  max-width: 45%;
+  min-height: 13.5em;
+  padding: 0.8em 1.2em;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 0.8em;
+  background: #06261a;
+  box-shadow: 0 0.3em 1.2em rgb(0 0 0 / 45%);
+  font-size: 0.875em;
+  text-align: center;
+}
+
+.hand-result h2 {
+  margin: 0 0 0.4em;
+  font-size: 0.8em;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #f2c14e;
+}
+
+.hand-result ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hand-result li + li {
+  margin-top: 0.2em;
+}
+
+.hand-result .net {
+  margin-top: 0.5em;
+  padding-top: 0.5em;
+  border-top: 1px solid rgb(255 255 255 / 15%);
+  font-weight: 700;
+}
+
+.auto-continue {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.auto-continue input {
+  margin: 0;
+  accent-color: #f2c14e;
 }
 
 /* Choosing a game: the seats on the left, and the chips, blinds and seed beside them. */
