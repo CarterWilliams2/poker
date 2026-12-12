@@ -699,10 +699,21 @@ def test_a_new_save_gets_the_permissions_a_new_file_would(tmp_path, umask):
         write_saved_match_file(base(), str(tmp_path / "match.json"))
         (tmp_path / "opened.json").write_text("")
     finally:
-        # Reading the umask leaves it as it was.
+        # Saving leaves the umask as it was.
         assert os.umask(old) == umask
     assert os.stat(tmp_path / "match.json").st_mode & 0o777 == 0o666 & ~umask \
         == os.stat(tmp_path / "opened.json").st_mode & 0o777
+
+
+def test_a_save_never_writes_over_a_file_it_didnt_make(tmp_path, monkeypatch):
+    # Such as another save's file, made at the same moment with the same name.
+    names = iter(["taken", "taken", "free"])
+    monkeypatch.setattr("saved_match.secrets.token_hex", lambda size: next(names))
+    (tmp_path / ".saved-match-taken.tmp").write_text("another save")
+    write_saved_match_file(base(), str(tmp_path / "match.json"))
+    assert (tmp_path / ".saved-match-taken.tmp").read_text() == "another save"
+    assert read(tmp_path / "match.json") == base()
+    assert sorted(os.listdir(tmp_path)) == [".saved-match-taken.tmp", "match.json"]
 
 
 def test_a_save_is_on_disk_before_it_takes_the_files_place(tmp_path, monkeypatch):

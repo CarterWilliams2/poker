@@ -78,8 +78,8 @@ import json
 import os
 import random
 import re
+import secrets
 import shutil
-import tempfile
 from typing import IO, Callable
 from agent import Agent
 from agents import BOTS
@@ -250,8 +250,7 @@ def write_saved_match_file(saved: dict, path: str):
     text = io.StringIO()
     write_saved_match(saved, text)
     target = _target(path)
-    handle, temporary = tempfile.mkstemp(prefix=".saved-match-", suffix=".tmp",
-                                         dir=os.path.dirname(target))
+    handle, temporary = _new_file(os.path.dirname(target))
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
             file.write(text.getvalue())
@@ -259,9 +258,6 @@ def write_saved_match_file(saved: dict, path: str):
             os.fsync(file.fileno())
         if os.path.exists(target):
             shutil.copymode(target, temporary)
-        else:
-            # mkstemp makes the file readable by its owner only, unlike open.
-            os.chmod(temporary, 0o666 & ~_umask())
         os.replace(temporary, target)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
@@ -269,11 +265,17 @@ def write_saved_match_file(saved: dict, path: str):
         raise
 
 
-def _umask():
-    """The process's umask, which can only be read by setting it, so it's put straight back."""
-    mask = os.umask(0o022)
-    os.umask(mask)
-    return mask
+def _new_file(folder: str):
+    """Makes a new, empty file in folder with a name no other file has, and returns it open
+    for writing and its path. Like a file open makes, and unlike one from tempfile.mkstemp,
+    which only its owner can read, it has 0o666 less the umask. The umask is applied as the
+    file is made, rather than read, which would mean changing it for every thread."""
+    while True:
+        path = os.path.join(folder, f".saved-match-{secrets.token_hex(8)}.tmp")
+        try:
+            return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666), path
+        except FileExistsError:
+            continue
 
 
 def _target(path: str):
