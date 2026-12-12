@@ -84,7 +84,7 @@ The bots' moves play back at the same pace as watching, and the same playback bu
 
 After each hand, a box over the middle of the table says how it went: who won each pot and with what hand, like **Calling 3 wins 21 with a Full House**, any bet that went back, anyone who ran out of chips, and what the hand did to yours, like **Down 10 this hand: you have 10 chips.** The game waits there until you press **Next hand** below the table. Tick **Auto-continue**, by the playback buttons, for the next hand to come by itself once there's been time to read the box, a few seconds at 1×. Pausing keeps the box up even then, and **Step** goes straight on to the next hand without it.
 
-From the keyboard, when the box comes up, you're taken to **Next hand**, unless you're using something else on the page, and a screen reader reads out the box with it. When a button you're on goes away, after you move or choose the next hand, you're put on the row below the table, so the next Tab reaches the buttons for your next turn.
+From the keyboard, when the box comes up, you're taken to **Next hand**, and a screen reader reads out the box with it. If you're using something else on the page, you're left there, and a screen reader announces the box instead, and where **Next hand** is. When a button you're on goes away, after you move or choose the next hand, you're put on the row below the table, so the next Tab reaches the buttons for your next turn.
 
 The game ends when you run out of chips or have all of them, straight after the last hand, with no box. The line above the table then says where you finished.
 

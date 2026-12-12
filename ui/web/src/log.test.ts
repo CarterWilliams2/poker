@@ -298,14 +298,23 @@ test('every hand in every sample ends with a line for each pot, bet back and pla
       const ending = messages
         .slice(start, index + 1)
         .filter(({ type }) => ['returned', 'pot', 'busted'].includes(type))
-      const { lines, you } = handResult(messages, index)
-      expect(lines).toHaveLength(ending.length)
+      expect(handResult(messages, index).lines).toHaveLength(ending.length)
       // A hand only ends once its last pot is won.
       expect(ending.some(({ type }) => type === 'pot')).toBe(true)
-      if (you) expect(you.net).toBe(you.chips - chipsBefore(messages, start))
     })
   }
 })
 
-const chipsBefore = (messages: TableMessage[], start: number) =>
-  messages[start - 1].table.seats.find((seat) => seat.name === 'You')!.chips
+test('what every hand of the recorded game did to your chips, from 20 down to none', () => {
+  const yours = Object.values(ENDS).map((index) => handResult(PLAYING, index).you)
+  expect(yours).toEqual([
+    { chips: 10, net: -10 },
+    { chips: 12, net: 2 },
+    { chips: 11, net: -1 },
+    { chips: 32, net: 21 },
+    { chips: 33, net: 1 },
+    { chips: 32, net: -1 },
+    { chips: 4, net: -28 },
+    { chips: 0, net: -4 },
+  ])
+})

@@ -53,6 +53,10 @@ export function PlayGame({ settings }: { settings: PlaySettings }) {
   // put here rather than nowhere, so the next Tab finds the buttons that come after it.
   const yourMove = useRef<HTMLDivElement>(null)
   const nextHand = useRef<HTMLButtonElement>(null)
+  // When the result came up, so a change of speed doesn't start Auto-continue's wait over.
+  const resultSince = useRef(0)
+  // What a screen reader hears when a result comes up while you're busy elsewhere on the page.
+  const [announcement, setAnnouncement] = useState('')
 
   function move(chosen: Move) {
     send({ type: 'act', ...chosen })
@@ -65,16 +69,25 @@ export function PlayGame({ settings }: { settings: PlaySettings }) {
     playback.goOn()
   }
 
-  // A hand's result takes you to Next hand, unless you're busy elsewhere on the page.
+  // A hand's result takes you to Next hand, which reads it out. If you're busy elsewhere on the
+  // page, it's announced instead.
   useEffect(() => {
+    if (!result) {
+      setAnnouncement('')
+      return
+    }
+    resultSince.current = Date.now()
     const active = document.activeElement
-    if (held && (active === document.body || active === yourMove.current)) nextHand.current!.focus()
+    if (active === document.body || active === yourMove.current) nextHand.current!.focus()
+    else setAnnouncement(announce(result, autoContinue))
   }, [held, shown])
 
   // With Auto-continue on, the next hand comes by itself once there's been time to read the result.
+  // Time it has already been up counts, the way it does for each message in usePlayback.
   useEffect(() => {
     if (!result || !autoContinue || paused) return
-    const timer = setTimeout(toNextHand, resultPause(result) / speed)
+    const wait = resultPause(result) / speed - (Date.now() - resultSince.current)
+    const timer = setTimeout(toNextHand, Math.max(0, wait))
     return () => clearTimeout(timer)
   }, [held, shown, autoContinue, paused, speed])
 
@@ -106,16 +119,15 @@ export function PlayGame({ settings }: { settings: PlaySettings }) {
       {message && (
         <div className="watch-body">
           <div className="play-table">
-            <div className="table-and-result">
-              <Table
-                table={message.table}
-                bubbles={bubblesAt(messages, shown)}
-                swept={sweptBets(messages, shown)}
-                payout={payoutAt(messages, shown)}
-                speed={speed}
-              />
+            <Table
+              table={message.table}
+              bubbles={bubblesAt(messages, shown)}
+              swept={sweptBets(messages, shown)}
+              payout={payoutAt(messages, shown)}
+              speed={speed}
+            >
               {result && <ResultOverlay id={resultId} result={result} />}
-            </div>
+            </Table>
             <div
               className="your-move"
               role="group"
@@ -146,6 +158,10 @@ export function PlayGame({ settings }: { settings: PlaySettings }) {
           <HandLog log={handLog(messages, shown)} />
         </div>
       )}
+      {/* Always on the page, so that what's put in it is read out. */}
+      <p role="status" className="visually-hidden">
+        {announcement}
+      </p>
     </main>
   )
 }
@@ -165,6 +181,15 @@ function ResultOverlay({ id, result }: { id: string; result: HandResult }) {
       {result.you && <p className="net">{yourNet(result.you)}</p>}
     </section>
   )
+}
+
+// "Hand 3 over. Tuned 2 wins 6 with a Pair. Down 2 this hand: you have 98 chips. Next hand is
+// below the table."
+function announce(result: HandResult, autoContinue: boolean) {
+  const said = [`Hand ${result.hand} over.`, ...result.lines.map((line) => `${line}.`)]
+  if (result.you) said.push(yourNet(result.you))
+  if (!autoContinue) said.push('Next hand is below the table.')
+  return said.join(' ')
 }
 
 // "Up 12 this hand: you have 112 chips."

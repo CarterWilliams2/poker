@@ -513,7 +513,7 @@ test('a result with more to read stays up longer', () => {
   )
 })
 
-test('Auto-continue waits while paused, and keeps up with the speed', () => {
+test('Auto-continue waits while paused', () => {
   playing()
   withAutoContinue()
   playToEndOf(1, 1)
@@ -521,9 +521,24 @@ test('Auto-continue waits while paused, and keeps up with the speed', () => {
   click('Pause')
   wait(60_000)
   expect(result()![0]).toBe('Hand 1')
+  // The time it was up while paused counts, so it has been up long enough.
   click('Play')
+  wait(0)
+  expect(status()).toBe('Hand 2')
+})
+
+test('a change of speed counts the time the result has already been up', () => {
+  playing()
+  withAutoContinue()
+  playToEndOf(1, 1)
+  wait(pauseAfter(GAME[ENDS[1]]))
+  const whole = resultPause(handResult(GAME, ENDS[1]))
+  wait(whole / 2 - 250)
   click('2×')
-  wait(resultPause(handResult(GAME, ENDS[1])) / 2)
+  // At 2× its whole wait is half as long, and all but 250 of that has gone.
+  wait(249)
+  expect(result()![0]).toBe('Hand 1')
+  wait(1)
   expect(status()).toBe('Hand 2')
 })
 
@@ -564,6 +579,8 @@ test('the result takes you to Next hand, which reads it out, and choosing it kee
   expect(next.getAttribute('aria-describedby')).toBe(
     screen.getByRole('region', { name: 'Hand 1' }).id,
   )
+  // The button reads out the result, so nothing else does.
+  expect(announced()).toBe('')
   press('Next hand')
   expect(document.activeElement).toBe(yourMove())
 })
@@ -595,4 +612,33 @@ test('when Auto-continue takes Next hand away from under you, you keep your plac
   wait(resultPause(handResult(GAME, ENDS[1])))
   expect(status()).toBe('Hand 2')
   expect(document.activeElement).toBe(yourMove())
+})
+
+const announced = () => screen.getByRole('status').textContent
+
+test('a result that leaves you where you are is announced, with where to go on', () => {
+  playing()
+  playToEndOf(1)
+  expect(announced()).toBe('')
+  screen.getByRole('button', { name: '2×' }).focus()
+  wait(pauseAfter(GAME[ENDS[1]]))
+  expect(announced()).toBe(
+    'Hand 1 over. Calling 3 wins 21 with a Full House. Down 10 this hand: you have 10 chips. ' +
+      'Next hand is below the table.',
+  )
+  click('Next hand')
+  expect(announced()).toBe('')
+})
+
+test('with Auto-continue on, the announcement leaves out Next hand, which comes by itself', () => {
+  playing()
+  withAutoContinue()
+  playToEndOf(1, 1)
+  screen.getByRole('checkbox', { name: 'Auto-continue' }).focus()
+  wait(pauseAfter(GAME[ENDS[1]]))
+  expect(announced()).toBe(
+    'Hand 1 over. Calling 3 wins 21 with a Full House. Down 10 this hand: you have 10 chips.',
+  )
+  wait(resultPause(handResult(GAME, ENDS[1])))
+  expect(announced()).toBe('')
 })

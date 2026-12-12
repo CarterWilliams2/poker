@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import Card, { CardBack, type CardLook } from './Card.tsx'
 import type { Bubbles, Payout } from './events.ts'
 import { YOU, type SeatState, type TableState } from './protocol.ts'
@@ -17,6 +17,8 @@ type TableProps = {
   payout?: Payout | null
   // How fast it's playing, from SPEEDS in Playback.tsx. Animations keep up with it.
   speed?: number
+  // Anything to lay over the table, sized in em like the rest of it.
+  children?: ReactNode
 }
 
 // The poker table as one message from the server describes it. It fills the width it's given.
@@ -26,6 +28,7 @@ export default function Table({
   swept = {},
   payout = null,
   speed = 1,
+  children,
 }: TableProps) {
   // Bets stay in front of the players until the betting round ends, so aren't in the middle yet.
   const middle = table.pot - table.seats.reduce((total, seat) => total + seat.bet, 0)
@@ -72,6 +75,7 @@ export default function Table({
             lookOf={lookOf}
           />
         ))}
+        {children}
       </div>
     </section>
   )
