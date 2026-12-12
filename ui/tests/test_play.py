@@ -71,19 +71,23 @@ def test_play_starts_the_server():
         assert len(answer(f"{server}/api/deal")["board"]) == 5
 
 
-def test_reload_picks_up_an_edit_to_a_server_file(tmp_path):
+def test_reload_picks_up_an_edit_to_a_server_file(tmp_path, capfd):
     ui = tmp_path / "ui"
     ui.mkdir()
     shutil.copy(UI / "play.py", ui)
     shutil.copytree(UI / "server", ui / "server")
     app_file = ui / "server" / "app.py"
 
+    edited = app_file.read_text() + NEW_ROUTE
     with running(ui / "play.py", "--reload") as server:
         assert len(answer(f"{server}/api/deal")["board"]) == 5
         # The reloader looks over the files a moment after each start, and only notices edits made
-        # after that.
-        time.sleep(0.5)
-        app_file.write_text(app_file.read_text() + NEW_ROUTE)
+        # after that, so this makes the edit again until the reloader says it has seen it.
+        deadline = time.monotonic() + PATIENCE
+        while "detected changes" not in capfd.readouterr().err:
+            assert time.monotonic() < deadline, "the reloader never noticed the edit"
+            app_file.write_text(edited)
+            time.sleep(0.1)
         assert answer(f"{server}/api/edited") == "edited"
 
 
@@ -140,9 +144,42 @@ def test_quitting_doesnt_wait_for_a_browser_that_stopped_reading(capfd):
                 answered += stalled.recv(1)
             # A text frame with an all-zero mask, which leaves the text as it is.
             stalled.sendall(bytes([0x81, 0x80 | len(start)]) + bytes(4) + start)
-            # Long enough for the match to fill the socket's buffers.
-            time.sleep(1)
-            told_to_stop = time.monotonic()
-        # It only takes this long if the match really had stalled, which is what's being tested.
-        assert time.monotonic() - told_to_stop > 1.5
-    assert "Traceback" not in capfd.readouterr().err
+            wait_until_stuck(int(port), stalled.getsockname()[1])
+        # Quitting only runs out of time when the match really had stalled, which is what's being
+        # tested.
+        quitting = capfd.readouterr().err
+    assert "timeout graceful shutdown exceeded" in quitting
+    assert "Traceback" not in quitting
+
+
+def wait_until_stuck(server_port, browser_port):
+    """Waits until the server has filled its end of the connection with match messages the browser
+    hasn't taken, so that it has nowhere left to put any more. The browser's end fills up first,
+    and then the server's, so it's the server's that tells. It's full once it has stopped growing
+    while the match goes on."""
+    deadline = time.monotonic() + PATIENCE
+    looks = []
+    while len(looks) < 5 or len(set(looks[-5:])) > 1 or looks[-1] == 0:
+        assert time.monotonic() < deadline, f"the server never got stuck: {looks[-5:]}"
+        looks.append(unsent(server_port, browser_port))
+        time.sleep(0.1)
+
+
+def unsent(server_port, browser_port):
+    """The bytes the server's end of a connection to the browser holds that haven't reached the
+    browser yet, as the system reports them."""
+    if sys.platform == "linux":
+        # Each line has the local and remote addresses as hex IP:port, then the bytes waiting to
+        # be sent and received, in hex, as tx_queue:rx_queue.
+        for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+            local, remote, _, queues = line.split()[1:5]
+            if (local, remote) == (f"0100007F:{server_port:04X}", f"0100007F:{browser_port:04X}"):
+                return int(queues.split(":")[0], 16)
+    else:
+        listing = subprocess.run(["netstat", "-an", "-p", "tcp"], capture_output=True, text=True,
+                                 check=True).stdout
+        for line in listing.splitlines():
+            fields = line.split()
+            if fields[3:5] == [f"127.0.0.1.{server_port}", f"127.0.0.1.{browser_port}"]:
+                return int(fields[2])
+    raise AssertionError("the system doesn't list the connection")

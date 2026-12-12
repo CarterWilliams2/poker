@@ -548,7 +548,7 @@ code {
 
 .hand-result h2 {
   margin: 0 0 0.4em;
-  font-size: 0.8em;
+  font-size: 1em;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: #f2c14e;
@@ -562,6 +562,12 @@ code {
 
 .hand-result li + li {
   margin-top: 0.2em;
+}
+
+/* The box covers the middle of the table, and a long caption under the board would peek out
+   below it. The box says the same. */
+.felt:has(.hand-result) .payout {
+  visibility: hidden;
 }
 
 .hand-result .net {
