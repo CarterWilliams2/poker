@@ -1,5 +1,5 @@
-import { describeAction, describePot, saidOfYou } from './events.ts'
-import { YOU, type TableMessage } from './protocol.ts'
+import { describeAction, describePot, payoutAt, saidOfYou } from './events.ts'
+import { YOU, type ShownHand, type TableMessage, type TableState } from './protocol.ts'
 
 // One thing that happened, like "Tuned 1 raises to 40", and the pot straight afterwards, counting
 // the bets still in front of the players. A player showing down has their `cards` and the `hand`
@@ -75,12 +75,70 @@ export function handLog(messages: TableMessage[], index: number): HandLog | null
         break
       }
       case 'busted':
-        line(message.name, `is out, in ${ordinal(message.place)} place`)
+        line(message.name, isOut(message.place))
         break
     }
   }
   return { hand: messages[index].table.hand, streets }
 }
+
+// How a hand went, for when it's over: how it ended, the way the hand log says it, and what it did
+// to your chips.
+export type HandResult = {
+  hand: number
+  // Each pot won, with the hand that won it when there was a showdown, each bet that went back,
+  // and each player who ran out of chips, in the order they happened.
+  lines: string[]
+  // Your chips once it was over, and how many more that is than before it was dealt, which is
+  // negative when it's fewer. Null when you aren't at the table.
+  you: { chips: number; net: number } | null
+}
+
+// How the hand that messages[index] ends went. messages[index] is its last message.
+export function handResult(messages: TableMessage[], index: number): HandResult {
+  let start = index
+  while (messages[start].type !== 'hand_start') start--
+  const lines: string[] = []
+  let shown: ShownHand[] = []
+  for (let at = start; at <= index; at++) {
+    const message = messages[at]
+    switch (message.type) {
+      case 'showdown':
+        shown = message.hands
+        break
+      case 'returned':
+        lines.push(payoutAt(messages, at)!.caption)
+        break
+      case 'pot': {
+        // Players who split a pot have hands as good as each other, so the same hand.
+        const won = shown.find((hand) => hand.name === message.winners[0])
+        const { caption } = payoutAt(messages, at)!
+        lines.push(won ? `${caption} with ${aHand(won.hand)}` : caption)
+        break
+      }
+      case 'busted':
+        lines.push(sentence(message.name, isOut(message.place)))
+        break
+    }
+  }
+  // The message before the hand has everyone's chips from before it was dealt, the blinds
+  // included.
+  const before = chipsOf(messages[start - 1].table)
+  const after = chipsOf(messages[index].table)
+  const you = before === null || after === null ? null : { chips: after, net: after - before }
+  return { hand: messages[index].table.hand, lines, you }
+}
+
+const chipsOf = (table: TableState) => table.seats.find((seat) => seat.name === YOU)?.chips ?? null
+
+const isOut = (place: number) => `is out, in ${ordinal(place)} place`
+
+const sentence = (name: string, text: string) => `${name} ${name === YOU ? saidOfYou(text) : text}`
+
+// The hands you have one of, which are "a Flush" rather than "Two Pair" or "Three Of A Kind".
+const ONE_OF = new Set(['Pair', 'Straight', 'Flush', 'Full House', 'Straight Flush'])
+
+const aHand = (hand: string) => (ONE_OF.has(hand) ? `a ${hand}` : hand)
 
 const SUFFIXES: Record<number, string> = { 1: 'st', 2: 'nd', 3: 'rd' }
 

@@ -82,7 +82,11 @@ The bots' moves play back at the same pace as watching, and the same playback bu
 - **Call** and the amount, when there's a bet to call. It says **all in** when calling takes every chip you have.
 - A bet or raise, when one is open to you. Pick the total with the slider or type it in the box, then press the button beside them. It says **Bet** when nobody has bet yet this betting round, and **Raise to** otherwise, counting the blinds as bets. Both are limited to the totals the engine allows: at least a full raise, and at most all-in, when the button says **All in**. An amount outside that range can't be sent, and leaving the box brings it back in range. When you're too short for a full raise, the only raise is all-in, so there's just an **All in** button.
 
-The game goes straight on from one hand to the next, and ends when you run out of chips or have all of them. The line above the table then says where you finished.
+After each hand, a box over the middle of the table says how it went: who won each pot and with what hand, like **Calling 3 wins 21 with a Full House**, any bet that went back, anyone who ran out of chips, and what the hand did to yours, like **Down 10 this hand: you have 10 chips.** The game waits there until you press **Next hand** below the table. Tick **Auto-continue**, by the playback buttons, for the next hand to come by itself once there's been time to read the box, a few seconds at 1×. Pausing keeps the box up even then, and **Step** goes straight on to the next hand without it.
+
+From the keyboard, when the box comes up, you're taken to **Next hand**, unless you're using something else on the page, and a screen reader reads out the box with it. When a button you're on goes away, after you move or choose the next hand, you're put on the row below the table, so the next Tab reaches the buttons for your next turn.
+
+The game ends when you run out of chips or have all of them, straight after the last hand, with no box. The line above the table then says where you finished.
 
 The page plays over `ws://127.0.0.1:8000/ws/play`. You can play from the terminal too, from the repo root:
 

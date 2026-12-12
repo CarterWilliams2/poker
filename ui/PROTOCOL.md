@@ -100,7 +100,7 @@ The engine decides all of this: who shows down, the hands, the pots, who wins ea
 You sit at a table with bots, in the seat you choose, called `You`, and the server asks for your move whenever it's your turn.
 
 1. The browser opens the socket and sends `start`.
-2. The server sends the same messages as watching, from `match_start` to `match_over`, and a `your_turn` whenever it needs your move. It waits for an `act` before going on.
+2. The server sends the same messages as watching, from `match_start` to `match_over`, and a `your_turn` whenever it needs your move. It waits for an `act` before going on, and for nothing else. In particular it deals the next hand as soon as one ends: there's no message asking for it. When the web app stops after a hand to show how it went, until you choose the next one, it's only holding back messages that have already arrived.
 3. The game ends when you run out of chips or have all of them. The server sends `match_over` and closes the socket with code 1000. If the browser closes it first, the game stops there.
 
 ### `start`

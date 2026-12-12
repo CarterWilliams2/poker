@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Connection } from './api.ts'
-import { usePlayback } from './Playback.tsx'
+import { usePlayback, type StopBefore } from './Playback.tsx'
 import type { Message, TableMessage } from './protocol.ts'
 
 // What to say when the server can't be reached.
@@ -13,9 +13,10 @@ export const NO_SERVER = (
 
 type Open = (onMessage: (message: Message) => void, onClose: () => void) => Connection
 
-// Follows a match from the server, opened with open, and plays it back at a pace you can follow.
-// The server sends everything as soon as it happens. Loading the page starts a new match.
-export function useMatch(open: Open) {
+// Follows a match from the server, opened with open, and plays it back at a pace you can follow,
+// stopping before the messages stopBefore picks out. The server sends everything as soon as it
+// happens. Loading the page starts a new match.
+export function useMatch(open: Open, stopBefore?: StopBefore) {
   // Every message so far. A long match has thousands, so they're added to one list rather than
   // copied into a new one each time, and setReceived tells React when there's another.
   const messages = useRef<TableMessage[]>([]).current
@@ -26,7 +27,7 @@ export function useMatch(open: Open) {
   const [refusals, setRefusals] = useState<string[]>([])
   const [lost, setLost] = useState(false)
   const connection = useRef<Connection | null>(null)
-  const playback = usePlayback(messages)
+  const playback = usePlayback(messages, stopBefore)
 
   useEffect(() => {
     // The server closes the connection once it has said all it has to say.
