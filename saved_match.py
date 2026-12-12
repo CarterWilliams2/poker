@@ -243,9 +243,10 @@ def save_path_problem(path: str):
 def write_saved_match_file(saved: dict, path: str):
     """Writes a saved match to the file at path, as write_saved_match does, all at once: to a
     new file in the same folder, which then takes path's place. So if anything goes wrong,
-    whatever was at path is left as it was, such as the save a match was resumed from. A
-    file already at path keeps its permissions, and a link is written through, to the file
-    it leads to."""
+    whatever was at path is left as it was, such as the save a match was resumed from. The
+    new file is flushed to disk before it takes path's place. A file already at path keeps
+    its permissions, a new one gets the usual ones for a new file (0o666 less the umask), and
+    a link is written through, to the file it leads to."""
     text = io.StringIO()
     write_saved_match(saved, text)
     target = _target(path)
@@ -254,13 +255,25 @@ def write_saved_match_file(saved: dict, path: str):
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
             file.write(text.getvalue())
+            file.flush()
+            os.fsync(file.fileno())
         if os.path.exists(target):
             shutil.copymode(target, temporary)
+        else:
+            # mkstemp makes the file readable by its owner only, unlike open.
+            os.chmod(temporary, 0o666 & ~_umask())
         os.replace(temporary, target)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
             os.remove(temporary)
         raise
+
+
+def _umask():
+    """The process's umask, which can only be read by setting it, so it's put straight back."""
+    mask = os.umask(0o022)
+    os.umask(mask)
+    return mask
 
 
 def _target(path: str):
