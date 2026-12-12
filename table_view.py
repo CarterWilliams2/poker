@@ -53,7 +53,15 @@ class TableView:
     small_blind, big_blind, ante and big_blind_ante are this hand's, at its blind level, which
     counts from 1 and only changes between hands (see blinds). pot holds every chip put in this
     hand, antes included, and committed_this_hand includes the player's ante, but an ante is
-    never part of committed_this_round or current_bet."""
+    never part of committed_this_round or current_bet.
+
+    winnable is what the player can win this hand if they call, their own chips included:
+    every chip in the pots they'd be in, as Game pays them. That's the big blind ante, if any,
+    which is dead money in the main pot, and from every player dealt in, folded or not, what
+    they've put in up to what the player will have once they've called. It can be less than
+    pot plus to_call, as chips a bet goes past what the player can call with come back to the
+    bettor or go to a side pot. With nothing to call, it's what the player can win by
+    checking. It's None in a view built without it, such as by hand in a test."""
     name: str
     hand: tuple[Card, ...]
     chips: int
@@ -73,6 +81,7 @@ class TableView:
     ante: int = 0
     big_blind_ante: bool = False
     level: int = 1
+    winnable: int | None = None
 
     @property
     def button(self):
@@ -103,6 +112,7 @@ class TableView:
             ante=game.stakes.ante,
             big_blind_ante=game.stakes.big_blind_ante,
             level=game.level,
+            winnable=_winnable(player, game),
         )
 
 @dataclass(frozen=True)
@@ -149,6 +159,15 @@ class HandResult:
             shown=shown,
             won={p.name: p.chips - chips_before[p] for p in game.seated},
         )
+
+def _winnable(player: Player, game: Game):
+    """TableView.winnable, by the rules Game._build_pots makes the pots with."""
+    # Only a big blind ante is left out of what the others have to match.
+    dead = {p: p.ante_this_hand if game.stakes.big_blind_ante else 0 for p in game.seated}
+    to_call = min(game.current_bet - player.committed_this_round, player.chips)
+    mine = player.committed_this_hand - dead[player] + to_call
+    return sum(dead.values()) + mine + sum(min(p.committed_this_hand - dead[p], mine)
+                                           for p in game.seated if p is not player)
 
 def _seat_views(game: Game):
     return tuple(SeatView(p.name, p.chips, p.committed_this_round, p.committed_this_hand,

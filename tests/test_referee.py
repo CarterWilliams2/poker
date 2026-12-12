@@ -832,6 +832,7 @@ def test_every_view_an_agent_gets_is_checked():
                 ("hand", view.hand[::-1]), ("history", view.history[:-1] + (None,)),
                 ("seats", view.seats[::-1]), ("street", Street.SHOWDOWN),
                 ("ante", view.ante + 1), ("big_blind_ante", True), ("level", 2),
+                ("winnable", view.winnable + 1), ("winnable", None),
                 ("legal", dataclasses.replace(legal, to_call=legal.to_call + 1)),
                 ("legal", dataclasses.replace(legal, can_check=not legal.can_check)),
                 ("legal", dataclasses.replace(legal, max_raise_to=None)
@@ -853,7 +854,7 @@ def test_every_view_an_agent_gets_is_checked():
     match.run(max_hands=10)
     referee.finish()
     # Every lie was caught at every decision.
-    assert len(caught) >= 10 * 14 and len(caught) % 14 == 0
+    assert len(caught) >= 10 * 16 and len(caught) % 16 == 0
 
 
 def test_a_games_payouts_are_checked_against_the_pots_paid():
@@ -983,3 +984,36 @@ def test_an_agent_asked_or_told_about_another_seat_is_caught():
     match = Match(seats, 30, 1, 2, rng=random.Random(4), on_event=referee)
     with pytest.raises(RuleBroken, match="P1's agent was told how the hand went for P2"):
         match.play_hand()
+
+
+@pytest.mark.parametrize("schedule", [
+    BlindSchedule((BlindLevel(1, 2),)),
+    BlindSchedule((BlindLevel(1, 2, 1),)),
+    BlindSchedule((BlindLevel(1, 2, 2, big_blind_ante=True),)),
+], ids=["blinds", "antes", "big blind antes"])
+def test_what_a_call_can_win_is_checked_against_the_pots_it_would_make(schedule):
+    # Short stacks and fuzzed bets make side pots, and bets past what others can call with.
+    referee = Referee(None, None, schedule=schedule)
+    shown = []
+
+    class Watching:
+        def __init__(self, seat):
+            self._agent = FuzzAgent(random.Random(seat))
+
+        def __call__(self, view):
+            shown.append(view)
+            return self._agent(view)
+
+    names = [f"P{seat}" for seat in range(1, 6)]
+    seats = [(name, Audited(Watching(seat), referee, name)) for seat, name in enumerate(names)]
+    for seed in range(4):
+        match = Match(seats, 40, rng=random.Random(seed), on_event=referee, schedule=schedule)
+        match.run(max_hands=60)
+    referee.finish()
+    short = [view for view in shown if view.winnable < view.pot + view.legal.to_call]
+    # Calls all in for less than a bet, some with two or more players going past them into a
+    # side pot. A folded player never has, since folding leaves them at most what the caller
+    # had matched, so in a pot the caller can win in full.
+    assert any(view.legal.to_call == view.chips for view in short)
+    assert any(sum(not seat.folded and seat.committed_this_hand > view.committed_this_hand
+                   + view.legal.to_call for seat in view.seats) >= 2 for view in short)

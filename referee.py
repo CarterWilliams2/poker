@@ -89,6 +89,8 @@ class Referee:
       several folded players can each get some back, in pots of their own at the end. Chips
       coming back to a folded player are also checked against why they can, from the betting
       rather than the pots (see _check_folded_chips_returned).
+    - What a player is shown before they act is the table as it is, and what they could win
+      by calling is what the pots would be if they did (see check_view).
     - Chips: no stack is ever negative, and the stacks plus the chips put in this hand always
       add up to what the match started with. Everyone who runs out is reported busted after
       the hand, worst place first (with a big blind ante, by their stacks after the ante, as
@@ -452,14 +454,7 @@ class Referee:
         # The stacks once the betting is over, before any pot is paid.
         self._stacks_at_the_end = dict(self._stacks)
         put_in = {name: self._matched(name) for name in self._seats}
-        pots = []
-        previous = 0
-        for level in sorted({put_in[name] for name in players}):
-            amount = sum(min(chips, level) - min(chips, previous) for chips in put_in.values())
-            pots.append([amount, tuple(name for name in players if put_in[name] >= level), 0])
-            previous = level
-        # A big blind ante is in the main pot, whoever wins it.
-        pots[0][0] += self._dead
+        pots = self._pots_from(put_in, players)
         top = max(players, key=lambda name: put_in[name])
         others = max(chips for name, chips in put_in.items() if name != top)
         pots[-1][2] = max(0, put_in[top] - others)
@@ -480,6 +475,27 @@ class Referee:
                     f"pot can have any")
         self._pots = [tuple(pot) for pot in pots]
         self._phase = "pots"
+
+    def _pots_from(self, put_in: dict[str, int], players: list[str]):
+        """The pots, as [amount, eligible, 0], that what each player put in makes between one
+        level and the next of what players, those still in, put in, with a big blind ante in
+        the first. Without the chips coming back."""
+        pots = []
+        previous = 0
+        for level in sorted({put_in[name] for name in players}):
+            amount = sum(min(chips, level) - min(chips, previous) for chips in put_in.values())
+            pots.append([amount, tuple(name for name in players if put_in[name] >= level), 0])
+            previous = level
+        # A big blind ante is in the main pot, whoever wins it.
+        pots[0][0] += self._dead
+        return pots
+
+    def _winnable(self, name: str):
+        """What name could win if they called now: every pot they'd then be in."""
+        put_in = {other: self._matched(other) for other in self._seats}
+        put_in[name] += self.legal_actions(name).to_call
+        return sum(amount for amount, eligible, _ in self._pots_from(put_in, self._in_hand())
+                   if name in eligible)
 
     def _pot_awarded(self, event: PotAwarded):
         if self._phase == "betting":
@@ -657,7 +673,8 @@ class Referee:
             "min_raise": self._full_raise, "small_blind": stakes.small_blind,
             "big_blind": stakes.big_blind, "seats": self._seat_views(),
             "history": tuple(self._records), "legal": self.legal_actions(turn),
-            "ante": stakes.ante, "big_blind_ante": stakes.big_blind_ante, "level": self._level}
+            "ante": stakes.ante, "big_blind_ante": stakes.big_blind_ante, "level": self._level,
+            "winnable": self._winnable(turn)}
         shown = {name: getattr(view, name) for name in expected}
         shown["hand"], shown["community_cards"] = plain(view.hand), plain(view.community_cards)
         self._check_fields(f"{turn} was shown", shown, expected)

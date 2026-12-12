@@ -7,8 +7,8 @@ from card import Card
 from deck import Deck
 from game import Action
 from hand_evaluator import VALUE_RANKS, evaluate
-from hand_strength_agent import (RANGE_TRIES, TIGHT_SETTINGS, TUNED_SETTINGS, HandStrengthAgent,
-                                 chen_score, equity)
+from hand_strength_agent import (RANGE_TRIES, TIGHT_SETTINGS, TUNED_SETTINGS, Equity,
+                                 HandStrengthAgent, call_price, chen_score, equity, equity_parts)
 from random_agent import RandomAgent
 from simulation import CashSimulation, Simulation
 from conftest import LOOK, cards, view_at
@@ -47,9 +47,41 @@ def test_equity_is_certain_with_an_unbeatable_hand():
     assert equity(cards("AS AH"), cards("AD AC 4S 9H"), 3, 50, random.Random(0)) == 1
 
 
-def test_equity_counts_ties_as_half():
-    # Everyone plays the royal flush on the board.
-    assert equity(cards("2C 3D"), cards("AS KS QS JS 10S"), 2, 50, random.Random(0)) == 0.5
+@pytest.mark.parametrize("opponents", [1, 2, 3, 7])
+def test_equity_splits_a_tie_between_every_hand_in_it(opponents):
+    # Everyone plays the royal flush on the board, so each gets an even share of the pot.
+    board = cards("AS KS QS JS 10S")
+    share = pytest.approx(1 / (1 + opponents))
+    assert equity(cards("2C 3D"), board, opponents, 50, random.Random(0)) == share
+    assert equity_parts(cards("2C 3D"), board, opponents, 50, random.Random(0)) == (0, 1, share)
+
+
+def test_a_tie_only_counts_the_hands_tied_for_best():
+    # On 2 3 4 5 with the river to come, anyone with a 6 or an ace has a straight, so a
+    # straight ties with some hands and not others, and loses to a better straight.
+    board = cards("2C 3D 4H 5S")
+    rng = random.Random(0)
+    parts = equity_parts(cards("6C 9D"), board, 3, 400, rng)
+    # Worked out on the same samples, sample by sample.
+    again = random.Random(0)
+    seen = {(card.value, card.suit) for card in cards("6C 9D") + board}
+    unseen = [Card(value, suit) for value in VALUE_RANKS for suit in "HDCS"
+              if (value, suit) not in seen]
+    shares = []
+    for _ in range(400):
+        dealt = again.sample(unseen, 7)
+        final = board + dealt[:1]
+        mine = evaluate(cards("6C 9D") + final)
+        theirs = [evaluate(dealt[i:i + 2] + final) for i in (1, 3, 5)]
+        best = max(theirs)
+        shares.append(1 if mine > best else 1 / (1 + theirs.count(best)) if mine == best else 0)
+    assert parts.win == sum(share == 1 for share in shares) / 400
+    assert parts.tie == sum(0 < share < 1 for share in shares) / 400
+    assert parts.share == sum(shares) / 400 == equity(cards("6C 9D"), board, 3, 400,
+                                                      random.Random(0))
+    # Ties of two, three and four hands all came up.
+    assert {share for share in shares if 0 < share < 1} == {1 / 2, 1 / 3, 1 / 4}
+    assert isinstance(parts.share, float) and rng.getstate() == again.getstate()
 
 
 def test_equity_drops_with_more_opponents():
@@ -262,7 +294,9 @@ def old_equity(hand, board, opponents, samples, rng, raisers=0, raiser_floor=-1)
         mine = evaluate(hand + final_board)
         best = max(evaluate(dealt[i:i + 2] + final_board)
                    for i in range(to_come, len(dealt), 2))
-        total += 1.0 if mine > best else 0.5 if mine == best else 0.0
+        ties = [evaluate(dealt[i:i + 2] + final_board)
+                for i in range(to_come, len(dealt), 2)].count(best)
+        total += 1.0 if mine > best else 1 / (1 + ties) if mine == best else 0.0
     return total / samples
 
 
@@ -286,8 +320,10 @@ def test_equity_gives_exactly_what_it_did_on_card_objects():
     assert ranged > 50
 
 
-def test_seeded_results_are_the_same_as_before_the_faster_equity():
-    # Recorded on main before equity worked on card codes.
+def test_seeded_results_are_pinned():
+    # Recorded on main before equity worked on card codes, which changed nothing. The
+    # tournament was recorded again once calls were priced on what they can win and ties
+    # were split between every hand in them, which changed how short stacks play.
     seats = [("Tuned", AGENTS["tuned"](random.Random(1))), ("Tight", AGENTS["tight"](random.Random(2)))]
     results = CashSimulation(seats, 100, 1, 2, rng=random.Random(3)).run(20)
     assert results.records["Tuned"].deals == [
@@ -296,6 +332,28 @@ def test_seeded_results_are_the_same_as_before_the_faster_equity():
     four = [(name, AGENTS[name](random.Random(10 + i)))
             for i, name in enumerate(["tuned", "tight", "strength", "random"])]
     results = Simulation(four, 60, 1, 2, max_hands=200, rng=random.Random(4)).run(3)
-    assert results.hands == 106
+    assert results.hands == 211
     assert {name: record.places for name, record in results.records.items()} == {
-        "tuned": [4, 1, 2], "tight": [1, 2, 1], "strength": [3, 3, 3], "random": [2, 4, 4]}
+        "tuned": [4, 4, 3], "tight": [3, 1, 2], "strength": [2, 2, 1], "random": [1, 3, 4]}
+
+
+def test_the_call_price_is_the_share_of_what_calling_can_win_that_it_costs():
+    view = view_at([100, 1000], [CALL, CHECK, (Action.RAISE, 500), LOOK])
+    assert call_price(view) == 90 / 200
+    # A view built without winnable falls back on the whole pot after calling.
+    without = dataclasses.replace(view, winnable=None)
+    assert call_price(without) == 90 / (520 + 90)
+
+
+@pytest.mark.parametrize("bot", ["strength", "tuned", "tight", "sharp"])
+@pytest.mark.parametrize("chance", [0.1, 0.235, 0.4, 0.46, 0.55, 0.7, 0.95])
+def test_a_bet_past_what_it_can_call_with_is_priced_like_one_it_can(monkeypatch, bot, chance):
+    # Heads-up, A limps, and has 90 left on the flop. Facing a bet of 90 or of 500, it can win
+    # the same 200, so it decides the same way. At 23.5% it used to fold to 90 but call 500.
+    module = "sharp_agent" if bot == "sharp" else "hand_strength_agent"
+    monkeypatch.setattr(f"{module}.equity", lambda *args: chance)
+    decisions = [AGENTS[bot](random.Random(0))(view_at([100, 1000], [CALL, CHECK, (Action.RAISE, bet), LOOK]))
+                 for bet in (90, 500)]
+    assert decisions[0] == decisions[1]
+    if chance == 0.235:
+        assert decisions[0] == FOLD

@@ -2,6 +2,7 @@ import functools
 import itertools
 import math
 import random
+from typing import NamedTuple
 from card import Card
 from game import Action, Street
 from hand_evaluator import CODE_SUITS, VALUE_RANKS, card_code, score_codes
@@ -41,15 +42,33 @@ def chen_score(hand: list[Card]):
 # before giving up and dealing it random cards.
 RANGE_TRIES = 20
 
+class Equity(NamedTuple):
+    """How a hand does at showdown, as equity_parts estimates it: win, the share of samples it
+    wins outright, tie, the share it ties for the best hand, and share, the share of the pot
+    it can expect, which is what equity returns."""
+    win: float
+    tie: float
+    share: float
+
+
 def equity(hand: list[Card], board: list[Card], opponents: int, samples: int,
            rng: random.Random, raisers: int = 0, raiser_floor: int = -1):
-    """Estimates the chance this hand wins at showdown, against opponents holding random cards.
+    """Estimates the share of the pot this hand can expect at showdown, against opponents
+    holding random cards.
 
     Each sample deals the opponents' cards and the rest of the board, so draws count for the
-    times they hit. Ties count as half a win. raisers of the opponents are dealt only
-    starting hands with a Chen score of at least raiser_floor, since they raised before the
-    flop. A floor of -1 lets them hold anything.
+    times they hit. A win counts as 1, and a tie between k hands as 1/k, the share of the pot
+    each gets. raisers of the opponents are dealt only starting hands with a Chen score of at
+    least raiser_floor, since they raised before the flop. A floor of -1 lets them hold
+    anything.
     """
+    return equity_parts(hand, board, opponents, samples, rng, raisers, raiser_floor).share
+
+
+def equity_parts(hand: list[Card], board: list[Card], opponents: int, samples: int,
+                 rng: random.Random, raisers: int = 0, raiser_floor: int = -1):
+    """equity's estimate as an Equity, with how often the hand wins outright and ties too,
+    from the same samples, so the same rng gives the same share."""
     # Cards are numbered by card_code and scored by score_codes, which is much faster than
     # Card objects and evaluate. The unseen cards stay in a fresh deck's order, so every draw
     # from rng picks the same cards it did when this worked on Card objects.
@@ -65,6 +84,7 @@ def equity(hand: list[Card], board: list[Card], opponents: int, samples: int,
     count = 2 * opponents + to_come
     # With the whole board out, this hand's score is the same in every sample.
     fixed = score_codes(mine + known) if not to_come else None
+    wins = ties = 0
     total = 0.0
     for _ in range(samples):
         if in_range:
@@ -73,9 +93,24 @@ def equity(hand: list[Card], board: list[Card], opponents: int, samples: int,
             dealt = rng.sample(unseen, count)
         final_board = known + dealt[:to_come]
         score = fixed if fixed is not None else score_codes(mine + final_board)
-        best = max(score_codes(dealt[i:i + 2] + final_board) for i in range(to_come, count, 2))
-        total += 1.0 if score > best else 0.5 if score == best else 0.0
-    return total / samples
+        theirs = [score_codes(dealt[i:i + 2] + final_board) for i in range(to_come, count, 2)]
+        best = max(theirs)
+        if score > best:
+            wins += 1
+            total += 1.0
+        elif score == best:
+            ties += 1
+            total += 1.0 / (1 + theirs.count(best))
+    return Equity(wins / samples, ties / samples, total / samples)
+
+
+def call_price(view: TableView):
+    """The share of what a call can win that it costs: to_call over view.winnable, or over
+    the pot after calling for a view without winnable. Calling pays when the hand's equity
+    beats it."""
+    to_call = view.legal.to_call
+    winnable = view.winnable if view.winnable is not None else view.pot + to_call
+    return to_call / winnable
 
 # Every starting hand as a pair of card codes, in itertools.combinations order over a fresh
 # deck, with its Chen score.
@@ -109,7 +144,8 @@ class HandStrengthAgent:
     equity, its chance of winning at showdown, by dealing random cards to the players still in
     and to the rest of the board. Anyone still in who raised before the flop is only dealt
     starting hands with a Chen score of at least raiser_floor; the default of -1 lets them
-    hold anything.
+    hold anything. It calls when that equity beats call_price, what calling costs over what
+    it can win, by call_margin.
     """
 
     def __init__(self, rng: random.Random | None = None, preflop_raise: int = 10,
@@ -138,9 +174,7 @@ class HandStrengthAgent:
             chance = equity(list(view.hand), list(view.community_cards), len(in_hand),
                             self._samples, self._rng, len(raisers), self._raiser_floor)
             should_raise = chance >= self._postflop_raise
-            # Calling pays when the chance of winning beats the share of the final pot it costs.
-            price = view.legal.to_call / (view.pot + view.legal.to_call)
-            should_call = chance > price + self._call_margin
+            should_call = chance > call_price(view) + self._call_margin
 
         legal = view.legal
         if should_raise and legal.can_raise:
