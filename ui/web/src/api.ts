@@ -62,9 +62,11 @@ function connect(
   }
 }
 
-// Asks the server to play a match between bots.
-export function watchMatch(onMessage: (message: Message) => void, onClose: () => void) {
-  return connect('/ws/watch', {}, onMessage, onClose)
+// Opens a match between bots when the function it returns is called. Without a seed, the server
+// picks one.
+export function watchMatch(settings: { seed?: number } = {}) {
+  return (onMessage: (message: Message) => void, onClose: () => void) =>
+    connect('/ws/watch', settings, onMessage, onClose)
 }
 
 // Opens a game against bots, chosen by settings, when the function it returns is called.

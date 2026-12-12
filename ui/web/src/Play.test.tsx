@@ -304,7 +304,83 @@ test('says where you finished when the game is over', () => {
   for (const _ of GAME) fireEvent.click(screen.getByRole('button', { name: 'Step' }))
   expect(status()).toBe('You finished 2nd after 8 hands')
   expect(moves()).toEqual([])
-  expect(screen.getByText('Reload the page to set up another game.')).toBeTruthy()
+  expect(screen.getByText('Reload the page to set up a different game.')).toBeTruthy()
+})
+
+const standings = () => screen.queryByRole('region', { name: 'Standings' })
+
+// Opens the page, chooses the game in SETTINGS, and plays the whole recorded game to the end.
+async function playedThrough() {
+  const bots = ['random', 'calling'].map((name) => ({ name, description: `${name}.` }))
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => bots }))
+  render(<Play />)
+  await act(async () => {})
+  const seat = (number: number) => screen.getByRole('combobox', { name: `Seat ${number}` })
+  fireEvent.change(seat(2), { target: { value: 'random' } })
+  fireEvent.change(seat(3), { target: { value: 'calling' } })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Chips each' }), { target: { value: '20' } })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Seed' }), { target: { value: '104' } })
+  click('Start the game')
+  sockets[0].connect()
+  expect(JSON.parse(sockets[0].sent[0])).toEqual({ type: 'start', ...SETTINGS })
+  playToTheEnd()
+}
+
+// Sends the whole game at once and plays it to its end, choosing each next hand.
+function playToTheEnd() {
+  for (const message of GAME) sockets[0].receive(message)
+  for (const message of GAME.slice(0, -1)) {
+    wait(pauseAfter(message))
+    if (nextHandButton()) click('Next hand')
+  }
+}
+
+test('shows the standings over the table at the end of the game, and takes you there', () => {
+  playing()
+  for (const message of GAME) sockets[0].receive(message)
+  for (const message of GAME.slice(0, -2)) {
+    wait(pauseAfter(message))
+    if (nextHandButton()) click('Next hand')
+  }
+  expect(standings()).toBeNull()
+  wait(pauseAfter(GAME.at(-2)!))
+  const box = standings()!
+  expect(screen.getByRole('region', { name: 'Table' }).contains(box)).toBe(true)
+  expect(document.activeElement).toBe(box)
+  expect(within(box).getAllByRole('rowheader').map((cell) => cell.textContent)).toEqual([
+    'Random 2',
+    'You',
+    'Calling 3',
+  ])
+})
+
+test('a rematch plays the game you chose again, with a new seed', async () => {
+  await playedThrough()
+  click('Rematch')
+  expect(sockets[0].readyState).toBe(FakeSocket.CLOSED)
+  sockets[1].connect()
+  const { seed, ...chosen } = SETTINGS
+  expect(seed).toBe(104)
+  expect(JSON.parse(sockets[1].sent[0])).toEqual({ type: 'start', ...chosen })
+  expect(status()).toBe('Starting the game…')
+  expect(standings()).toBeNull()
+  // The standings you were on have gone, so once the table is up you're put on the row for your
+  // moves.
+  sockets[1].receive(GAME[0])
+  expect(document.activeElement).toBe(screen.getByRole('group', { name: 'Your move' }))
+})
+
+test('a replay plays the game you chose again, with the seed it was played with', async () => {
+  await playedThrough()
+  click('Replay seed 104')
+  sockets[1].connect()
+  expect(JSON.parse(sockets[1].sent[0])).toEqual({ type: 'start', ...SETTINGS })
+})
+
+test("the first game doesn't take you to the row for your moves", () => {
+  playing()
+  sockets[0].receive(GAME[0])
+  expect(document.activeElement).toBe(document.body)
 })
 
 test('says when you won, and in one hand', () => {

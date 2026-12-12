@@ -6,15 +6,29 @@ import { handLog, handResult, ordinal, type HandResult } from './log.ts'
 import { PlaybackControls } from './Playback.tsx'
 import Moves from './Moves.tsx'
 import PlaySetup from './PlaySetup.tsx'
+import Standings from './Standings.tsx'
 import { YOU, type Move, type PlaySettings, type TableMessage } from './protocol.ts'
 import Table from './Table.tsx'
 import { useMatch } from './useMatch.tsx'
 
-// The page where you play: first you choose the game, then you play it. Loading the page starts
-// over.
+// The page where you play: first you choose the game, then you play it, as many times as you ask
+// for a rematch. Loading the page starts over.
 export default function Play() {
   const [settings, setSettings] = useState<PlaySettings | null>(null)
-  return settings ? <PlayGame settings={settings} /> : <PlaySetup onStart={setSettings} />
+  const [games, setGames] = useState(0)
+  if (!settings) return <PlaySetup onStart={setSettings} />
+  // A rematch keeps everything you chose but the seed, which it gives or leaves to the server.
+  return (
+    <PlayGame
+      key={games}
+      settings={settings}
+      rematch={games > 0}
+      onRematch={(seed) => {
+        setSettings({ ...settings, seed })
+        setGames(games + 1)
+      }}
+    />
+  )
 }
 
 // Playing stops between hands, before each hand dealt after another, to show how that one went.
@@ -27,11 +41,20 @@ function betweenHands(messages: TableMessage[], index: number) {
 // speed: long enough to read each line.
 export const resultPause = (result: HandResult) => 1500 + 500 * (result.lines.length + 1)
 
+type PlayGameProps = {
+  settings: PlaySettings
+  // Whether this game is a rematch, which puts you on the row for your moves, since the standings
+  // you were on have gone.
+  rematch?: boolean
+  onRematch?: (seed?: number) => void
+}
+
 // Plays a game against bots, chosen by settings, from the seat at the bottom of the table. The
 // bots' moves play back at a pace you can follow, and when the playback reaches your turn, buttons
 // below the table make your move. After each hand, how it went shows over the table until you
-// choose the next hand, or for a few seconds with Auto-continue on.
-export function PlayGame({ settings }: { settings: PlaySettings }) {
+// choose the next hand, or for a few seconds with Auto-continue on. At the end, the standings show
+// over the table, with buttons for a rematch.
+export function PlayGame({ settings, rematch = false, onRematch = () => {} }: PlayGameProps) {
   // The same function for as long as the game goes on, so the game is only started once.
   const open = useMemo(() => playGame(settings), [settings])
   const { messages, playback, problem, refusals, send } = useMatch(open, betweenHands)
@@ -68,6 +91,11 @@ export function PlayGame({ settings }: { settings: PlaySettings }) {
     if (yourMove.current!.contains(document.activeElement)) yourMove.current!.focus()
     playback.goOn()
   }
+
+  // The row for your moves only comes with the table, once the game has started.
+  useEffect(() => {
+    if (rematch && message) yourMove.current!.focus()
+  }, [Boolean(message)])
 
   // A hand's result takes you to Next hand, which reads it out. If you're busy elsewhere on the
   // page, it's announced instead.
@@ -127,6 +155,13 @@ export function PlayGame({ settings }: { settings: PlaySettings }) {
               speed={speed}
             >
               {result && <ResultOverlay id={resultId} result={result} />}
+              {message.type === 'match_over' && (
+                <Standings
+                  standings={message.standings}
+                  seed={messages[0].type === 'match_start' ? messages[0].seed : null}
+                  onRematch={onRematch}
+                />
+              )}
             </Table>
             <div
               className="your-move"
@@ -152,7 +187,7 @@ export function PlayGame({ settings }: { settings: PlaySettings }) {
                   Next hand
                 </button>
               )}
-              {message.type === 'match_over' && <p>Reload the page to set up another game.</p>}
+              {message.type === 'match_over' && <p>Reload the page to set up a different game.</p>}
             </div>
           </div>
           <HandLog log={handLog(messages, shown)} />
