@@ -38,8 +38,10 @@ def main():
     print(f"Done in {time.perf_counter() - start:.1f}s\n", file=sys.stderr)
     print(result.report(), end="")
     if args.json:
+        # Made before the file is opened, which empties it, so a failure leaves it as it was.
+        text = result.to_json()
         with open(args.json, "w", encoding="utf-8", newline="\n") as file:
-            file.write(result.to_json())
+            file.write(text)
         print(f"\nSaved to {args.json}", file=sys.stderr)
 
 if __name__ == "__main__":

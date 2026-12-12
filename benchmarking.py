@@ -39,11 +39,15 @@ BOT_SEAT = "Bot"
 @dataclass(frozen=True)
 class Matchup:
     """The bot against opponents, by AGENTS name, over deals duplicate cash deals, shuffled
-    from seed. One opponent makes a heads-up matchup, and more make a table."""
+    from seed. One opponent makes a heads-up matchup, and more make a table. opponents can be
+    given as any sequence, and is kept as a tuple."""
     name: str
     opponents: tuple[str, ...]
     deals: int
     seed: int
+
+    def __post_init__(self):
+        object.__setattr__(self, "opponents", tuple(self.opponents))
 
 
 # 150,000 hands in all: about 35 seconds at 8 workers, with an overall 95% margin of about 11
@@ -169,6 +173,10 @@ def _check_suite(suite: tuple[Matchup, ...]):
         # With one deal there's no spread to measure, so no interval.
         if matchup.deals < 2:
             raise ValueError(f"{matchup.name} needs at least 2 deals, got {matchup.deals}.")
+        # The result describes every opponent, so one that can't be described is refused now,
+        # with describe_bot's TypeError, rather than once the whole suite has been played.
+        for opponent in matchup.opponents:
+            describe_bot(opponent)
 
 
 def describe_bot(name: str):
@@ -203,9 +211,10 @@ def json_path_problem(path: str):
         return f"{path} is a folder"
     if not os.path.isdir(folder):
         return f"there's no folder {folder}"
+    if os.path.exists(path):
+        # Writing over a file only needs write permission on the file, whatever its folder's.
+        return None if os.access(path, os.W_OK) else f"{path} can't be written to"
     # Making a file needs write permission on its folder, and search (execute) permission too.
     if not os.access(folder, os.W_OK | os.X_OK):
         return f"{folder} can't be written to"
-    if os.path.exists(path) and not os.access(path, os.W_OK):
-        return f"{path} can't be written to"
     return None

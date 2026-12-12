@@ -5,7 +5,7 @@ import pytest
 from blinds import BlindLevel, BlindSchedule
 from card import Card
 from conftest import cards, stack_deck
-from game import Action, BlindsPosted, Game, HandStarted
+from game import Action, BlindsPosted, Game, HandStarted, SeatStart
 from hand_history import (FORMAT, FORMATS, HandHistoryWriter, card_text, parse_card, read_records,
                           record_events)
 from match import Match
@@ -156,6 +156,32 @@ def test_each_hand_must_be_at_the_blinds_and_antes_the_match_was_started_with():
                                          r"BlindLevel\(small_blind=10, big_blind=20"):
         write(BlindSchedule.fixed(5, 10), hands=3, schedule=rising)
     write(rising, hands=5, schedule=rising)
+
+
+def test_a_hand_at_another_level_is_refused_even_with_the_same_blinds():
+    # Two levels with the same blinds, so the third hand differs from fixed blinds only in its
+    # level, which the lines would otherwise leave out.
+    played = BlindSchedule((BlindLevel(5, 10), BlindLevel(5, 10)), 2)
+    writer = HandHistoryWriter(io.StringIO())
+    writer.start_match(["A", "B"], 100, 5, 10)
+    game = Game([Player("A", 100), Player("B", 100)], None, None, lambda player, game: FOLD,
+                on_event=writer, schedule=played)
+    game.play_hand()
+    game.play_hand()
+    with pytest.raises(ValueError, match=r"Hand 3 is at level 2, BlindLevel\(small_blind=5, "
+                                         r"big_blind=10, .* started with level 1, "
+                                         r"BlindLevel\(small_blind=5, big_blind=10"):
+        game.play_hand()
+
+
+def test_a_hand_started_without_stakes_is_refused():
+    # Only an event built by hand has no stakes, and it can't say what blinds were played.
+    writer = HandHistoryWriter(io.StringIO())
+    writer.start_match(["A", "B"], 100, 5, 10)
+    seats = (SeatStart("A", 100, tuple(cards("AS AH"))), SeatStart("B", 100, tuple(cards("KS KH"))))
+    with pytest.raises(ValueError, match=r"Hand 1 is at level 1, None, but match 1 was started "
+                                         r"with level 1, BlindLevel\(small_blind=5, big_blind=10"):
+        writer(HandStarted(1, "A", "A", "B", seats))
 
 
 def test_the_writer_passes_every_event_on_after_saving_it():
