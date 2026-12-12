@@ -146,6 +146,7 @@ class HandHistoryWriter:
         self._on_event = on_event
         self._match = 0
         self._format = 1
+        self._schedule: BlindSchedule | None = None
         self._blind_sizes = (0, 0)
         # The hand number the next HandStarted should have, or None before any start_match.
         self._next_hand: int | None = None
@@ -154,17 +155,21 @@ class HandHistoryWriter:
         self._unpaid = 0
         self._round: dict[str, int] = {}
 
-    def start_match(self, players: list[str], starting_chips: int, small_blind: int | None,
-                    big_blind: int | None, max_hands: int | None = None,
-                    info: dict | None = None, schedule: BlindSchedule | None = None):
+    def start_match(self, players: list[str], starting_chips: int,
+                    small_blind: int | None = None, big_blind: int | None = None,
+                    max_hands: int | None = None, info: dict | None = None,
+                    schedule: BlindSchedule | None = None):
         """Writes a match line. The hands after it belong to this match until the next one.
         players are the names in seating order, as the Match was given them. info is anything
         else worth keeping, as long as json can write it. The blinds and schedule are the
         Match's: with a schedule, small_blind and big_blind can be None, and the match is
-        written in format 2 unless the schedule is fixed blinds with no ante."""
+        written in format 2 unless the schedule is fixed blinds with no ante. Each hand must be
+        at the level and blinds they give it, so a match with antes given only its blinds is
+        refused at its first hand rather than written in format 1 without them."""
         schedule = blind_schedule(small_blind, big_blind, schedule)
         first = schedule.levels[0]
         self._match += 1
+        self._schedule = schedule
         self._format = 1 if schedule.is_fixed_blinds else 2
         self._blind_sizes = (first.small_blind, first.big_blind)
         self._next_hand = 1
@@ -196,6 +201,14 @@ class HandHistoryWriter:
             if event.hand != self._next_hand:
                 raise ValueError(f"Hand {event.hand} doesn't follow on from match {self._match}. "
                                  "Call start_match before each match's first hand.")
+            # Otherwise the lines would have the wrong blinds, or leave out antes and levels,
+            # which format 1 has nowhere to put.
+            level, stakes = self._schedule.level(event.hand), self._schedule.stakes(event.hand)
+            if (event.level, event.stakes) != (level, stakes):
+                raise ValueError(f"Hand {event.hand} is at level {event.level}, {event.stakes}, "
+                                 f"but match {self._match} was started with level {level}, "
+                                 f"{stakes} for it. Give start_match the blinds or schedule the "
+                                 f"match plays.")
             self._next_hand = event.hand + 1
             seats = [{"name": s.name, "chips": s.chips, "cards": _texts(s.cards)}
                      for s in event.seats]

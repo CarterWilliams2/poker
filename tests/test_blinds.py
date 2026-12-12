@@ -1,12 +1,16 @@
+import io
 import random
 import pytest
 from blinds import BlindLevel, BlindSchedule, blind_schedule, parse_levels
 from conftest import stack_deck
 from game import Action, BlindsPosted, Game, HandStarted, PostedAnte, PotAwarded
+from hand_history import HandHistoryWriter
 from match import Match
 from player import Player
+from referee import Referee
 from simulation import CashSimulation, Simulation
 from table_view import TableView
+from tuning import Tuner
 
 FOLD = (Action.FOLD, 0)
 CHECK = (Action.CHECK, 0)
@@ -25,6 +29,49 @@ def test_a_level_is_two_blinds_and_an_ante_of_one_kind():
     # that way.
     with pytest.raises(ValueError, match="A big blind ante needs an ante above 0"):
         BlindLevel(1, 2, 0, True)
+
+
+@pytest.mark.parametrize("small, big", [(0, 0), (0, 2), (-1, 2), (2, 1), (1, 0), (3, 2)])
+def test_the_small_blind_is_at_least_1_and_no_more_than_the_big_blind(small, big):
+    # With no blinds a hand checked down has nothing in the pot, and a small blind over the big
+    # blind can neither check nor call.
+    message = (rf"The small blind must be at least 1 and no more than the big blind, got "
+               rf"{small} and {big}\.")
+    with pytest.raises(ValueError, match=message):
+        BlindLevel(small, big)
+    with pytest.raises(ValueError, match=message):
+        BlindSchedule.fixed(small, big, 1)
+    if small >= 0:
+        with pytest.raises(ValueError, match=message):
+            parse_levels(f"1/2,{small}/{big}")
+    # Fixed blinds given without a schedule are checked the same way, wherever they go.
+    seats = [(name, lambda view: FOLD) for name in "AB"]
+    checks = [
+        lambda: Game([Player("A", 100), Player("B", 100)], small, big, lambda p, g: FOLD),
+        lambda: Match(seats, 100, small, big),
+        lambda: Simulation(seats, 100, small, big),
+        lambda: CashSimulation(seats, 100, small, big),
+        lambda: Referee(small, big),
+        lambda: HandHistoryWriter(io.StringIO()).start_match(["A", "B"], 100, small, big),
+        lambda: Tuner(lambda settings, rng: None, [], 1, small_blind=small, big_blind=big)]
+    for check in checks:
+        with pytest.raises(ValueError, match=message):
+            check()
+
+
+def test_equal_blinds_are_allowed():
+    assert BlindLevel(1, 1) == BlindLevel(1, 1, 0)
+    # The small blind has already matched the big blind, so can check.
+    could_check = []
+
+    def checking(view):
+        could_check.append(view.legal.can_check)
+        return (Action.CHECK, 0) if view.legal.can_check else (Action.CALL, 0)
+
+    match = Match([(name, checking) for name in "ABC"], 100, 1, 1, rng=random.Random(1))
+    match.run(max_hands=20)
+    assert match.hands_played == 20 and sum(p.chips for p in match.players) == 300
+    assert could_check.count(False) == 20
 
 
 def test_a_schedule_goes_up_a_level_every_so_many_hands_and_stays_on_the_last():

@@ -26,16 +26,22 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class BlindLevel:
-    """One level: the blinds, and the ante, which is 0 for none. With big_blind_ante, the big
-    blind posts the ante once for the whole table, instead of each player posting one, so it
-    needs an ante: a level with none is the same whoever would post it, and only one way of
-    writing it keeps levels that play the same equal."""
+    """One level: the blinds, and the ante, which is 0 for none. The small blind is at least 1
+    and no more than the big blind, as the betting rules need: with no blinds a hand could end
+    with nothing in the pot, and a small blind over the big blind would leave it nothing legal
+    to do. With big_blind_ante, the big blind posts the ante once for the whole table, instead
+    of each player posting one, so it needs an ante: a level with none is the same whoever
+    would post it, and only one way of writing it keeps levels that play the same equal.
+    Raises ValueError for anything else."""
     small_blind: int
     big_blind: int
     ante: int = 0
     big_blind_ante: bool = False
 
     def __post_init__(self):
+        if not 1 <= self.small_blind <= self.big_blind:
+            raise ValueError(f"The small blind must be at least 1 and no more than the big "
+                             f"blind, got {self.small_blind} and {self.big_blind}.")
         if self.ante < 0:
             raise ValueError(f"An ante can't be negative, got {self.ante}.")
         if self.big_blind_ante and self.ante == 0:
@@ -100,9 +106,9 @@ def parse_levels(text: str, big_blind_ante: bool = False):
 def blind_schedule(small_blind: int | None, big_blind: int | None,
                    schedule: BlindSchedule | None):
     """The schedule a match plays to, from the small_blind, big_blind and schedule that Match,
-    Game and the simulations take: the schedule if there is one, or else fixed blinds. With
-    both, the schedule's first level must have those blinds. Raises ValueError otherwise, or
-    if there are neither blinds nor a schedule."""
+    Game and the simulations take: the schedule if there is one, or else fixed blinds, which
+    must make a BlindLevel. With both, the schedule's first level must have those blinds.
+    Raises ValueError otherwise, or if there are neither blinds nor a schedule."""
     if schedule is None:
         if small_blind is None or big_blind is None:
             raise ValueError("Give the small and big blinds, or a blind schedule.")

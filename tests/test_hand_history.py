@@ -128,6 +128,36 @@ def test_each_match_must_be_started_not_just_the_first():
     assert (last["match"], last["hand"], last["small_blind"], last["big_blind"]) == (2, 1, 1, 2)
 
 
+def test_each_hand_must_be_at_the_blinds_and_antes_the_match_was_started_with():
+    def write(played, hands=1, **start):
+        writer = HandHistoryWriter(io.StringIO())
+        writer.start_match(["A", "B"], 100, **start)
+        game = Game([Player("A", 100), Player("B", 100)], None, None,
+                    lambda player, game: FOLD, on_event=writer, schedule=played)
+        for _ in range(hands):
+            game.play_hand()
+
+    # Given only blinds, a match with antes would be written in format 1 without them.
+    with pytest.raises(ValueError, match=r"Hand 1 is at level 1, BlindLevel\(small_blind=5, "
+                                         r"big_blind=10, ante=2, big_blind_ante=False\), but "
+                                         r"match 1 was started with level 1, BlindLevel\("
+                                         r"small_blind=5, big_blind=10, ante=0, "
+                                         r"big_blind_ante=False\) for it\. Give start_match"):
+        write(BlindSchedule.fixed(5, 10, 2), small_blind=5, big_blind=10)
+    # Other blinds would be written as the match line's.
+    with pytest.raises(ValueError, match=r"Hand 1 is at level 1, BlindLevel\(small_blind=1, "
+                                         r"big_blind=2, .* was started with level 1, "
+                                         r"BlindLevel\(small_blind=5, big_blind=10"):
+        write(BlindSchedule.fixed(1, 2), small_blind=5, big_blind=10)
+    # And another schedule from the hand where the two part.
+    rising = BlindSchedule((BlindLevel(5, 10), BlindLevel(10, 20)), 2)
+    write(BlindSchedule.fixed(5, 10), hands=2, schedule=rising)
+    with pytest.raises(ValueError, match=r"Hand 3 is at level 1, .* started with level 2, "
+                                         r"BlindLevel\(small_blind=10, big_blind=20"):
+        write(BlindSchedule.fixed(5, 10), hands=3, schedule=rising)
+    write(rising, hands=5, schedule=rising)
+
+
 def test_the_writer_passes_every_event_on_after_saving_it():
     file = io.StringIO()
     seen = []
