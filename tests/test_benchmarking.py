@@ -274,6 +274,29 @@ def test_the_bot_seat_name_cant_be_taken_by_an_opponent(monkeypatch):
     assert seen == []
 
 
+@pytest.mark.parametrize("opponents", [("forgetful", "calling"), ("calling", "forgetful")])
+def test_an_opponent_that_cant_be_described_is_refused_before_anything_is_played(monkeypatch,
+                                                                                   opponents):
+    # Its result couldn't be saved, so finding out at the end would throw the whole run away.
+    monkeypatch.setitem(BOTS, "forgetful", Bot("Forgets.", Forgetful))
+    monkeypatch.setitem(AGENTS, "forgetful", Forgetful)
+    seen = []
+    with pytest.raises(TypeError, match="Can't describe forgetful"):
+        run_benchmark(AGENTS["random"], "random", suite=SMALL + (
+            Matchup("table with forgetful", opponents, 10, 1),), on_matchup=seen.append)
+    assert seen == []
+
+
+def test_opponents_can_be_given_as_a_list():
+    listed = (Matchup("heads-up vs tight", ["tight"], 60, 11),
+              Matchup("three-handed table", ["random", "calling"], 30, 12))
+    # Kept as a tuple, so the matchup is the same one, and can still be hashed.
+    assert listed == SMALL and listed[1].opponents == ("random", "calling")
+    assert hash(listed) == hash(SMALL)
+    assert run_benchmark(AGENTS["tuned"], "tuned", suite=listed) == \
+        run_benchmark(AGENTS["tuned"], "tuned", suite=SMALL)
+
+
 def test_a_json_path_is_checked_before_a_run(tmp_path):
     assert json_path_problem(str(tmp_path / "result.json")) is None
     assert json_path_problem("result.json") is None
@@ -300,6 +323,18 @@ def test_permissions_are_checked_before_a_run(tmp_path, monkeypatch, denied, ref
     assert json_path_problem(str(path)) == f"{locked} can't be written to"
 
 
+def test_a_file_can_be_written_over_in_a_folder_that_cant_take_a_new_one(tmp_path, monkeypatch):
+    # Faked like the test above. Writing over a file doesn't change its folder, so it only
+    # needs write permission on the file.
+    path = tmp_path / "result.json"
+    path.write_text("{}")
+    real_access = os.access
+    monkeypatch.setattr(os, "access", lambda where, mode: (
+        not mode & os.W_OK if where == str(tmp_path) else real_access(where, mode)))
+    assert json_path_problem(str(path)) is None
+    assert json_path_problem(str(tmp_path / "new.json")) == f"{tmp_path} can't be written to"
+
+
 # The tests below set real permission bits, which mean nothing in two cases. The faked test
 # above checks the same code there.
 not_on_windows = pytest.mark.skipif(
@@ -311,21 +346,30 @@ not_as_root = pytest.mark.skipif(
     reason="os.access says root can write anywhere, whatever the permission bits say")
 
 
-@pytest.mark.parametrize("mode", [
-    0o500,  # can't be written to
-    0o600,  # can be written to, but not searched, which making a file also needs
+@pytest.mark.parametrize("mode, existing, refused", [
+    (0o500, False, True),  # can't be written to, so no file can be made in it
+    (0o600, False, True),  # can be written to, but not searched, which making a file also needs
+    (0o600, True, True),  # nor can a file already in it be reached to write over
+    (0o500, True, False),  # but a file already in it can be written over
 ])
 @not_on_windows
 @not_as_root
-def test_a_folder_that_cant_take_a_new_file_is_refused(tmp_path, mode):
+def test_real_folder_permissions_are_checked_before_a_run(tmp_path, mode, existing, refused):
     locked = tmp_path / "locked"
     locked.mkdir()
+    path = locked / "result.json"
+    if existing:
+        path.write_text("{}")
     os.chmod(locked, mode)
     try:
-        # The premise: the file really can't be made.
-        with pytest.raises(PermissionError):
-            (locked / "result.json").write_text("{}")
-        assert json_path_problem(str(locked / "result.json")) == f"{locked} can't be written to"
+        # The premise: the file really can or can't be written.
+        if refused:
+            with pytest.raises(PermissionError):
+                path.write_text("{}")
+            assert json_path_problem(str(path)) == f"{locked} can't be written to"
+        else:
+            path.write_text("{}")
+            assert json_path_problem(str(path)) is None
     finally:
         os.chmod(locked, 0o700)
 
