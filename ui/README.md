@@ -93,7 +93,13 @@ After each hand, a box over the middle of the table says how it went: who won ea
 
 From the keyboard, when the box comes up, you're taken to **Next hand**, and a screen reader reads out the box with it. If you're using something else on the page, you're left there, and a screen reader announces the box instead, adding where **Next hand** is when Auto-continue is off. When a button you're on goes away, after you move or choose the next hand, you're put on the row below the table, so the next Tab reaches the buttons for your next turn.
 
-The game ends when you run out of chips or have all of them, straight after the last hand, with no box for it. The line above the table then says where you finished, and the standings come up over the table, as when watching. If you ran out, the bots still in are placed by the chips they have then. Below the standings:
+The game ends when you run out of chips or have all of them, straight after the last hand, with no box for it. The line above the table then says where you finished, and the standings come up over the table, as when watching. If you ran out, the bots still in are placed by the chips they have then. Above the places, three figures sum up your game:
+
+- **Your place**, the same as in the standings.
+- **Hands played**, counting the last one.
+- **Biggest pot**: the most chips won in one hand, adding up the main pot and any side pots, with the hand's number and who won some of it (past two winners, the first and how many others). Chips that went back to the player who bet them don't count, since nobody won them. If two hands paid out the same, it's the first.
+
+Below the standings:
 
 - **Rematch** plays the game you chose again, with new cards. A seed you gave isn't kept, since it would deal the same cards.
 - **Replay seed 1234** plays it with the seed it was played with, so the same cards come again, to try playing them differently. The same moves would play the same game.

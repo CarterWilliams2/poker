@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { handLog, handResult, type HandLog } from './log.ts'
+import { biggestPot, handLog, handResult, type HandLog } from './log.ts'
 import type { TableMessage } from './protocol.ts'
 
 // Every recorded match, as the server sent it.
@@ -317,4 +317,54 @@ test('what every hand of the recorded game did to your chips, from 20 down to no
     { chips: 4, net: -28 },
     { chips: 0, net: -4 },
   ])
+})
+
+test('the biggest pot is the hand that paid out the most, with who won it', () => {
+  // The recorded game's hands paid out 21, 4, 39, 32, 2, 2, 56 and 8.
+  expect(biggestPot(PLAYING)).toEqual({ hand: 7, amount: 56, winners: ['Random 2'] })
+})
+
+test('a pot split between several players names them all', () => {
+  expect(biggestPot(SIX_SEATS)).toEqual({
+    hand: 1,
+    amount: 120,
+    winners: ['Random 2', 'Random 3', 'Random 4', 'Random 5', 'Calling 6', 'Aggressive 1'],
+  })
+})
+
+// A pot of amount won by winners in hand.
+const pot = (hand: number, amount: number, winners: string[]): TableMessage => ({
+  ...PLAYING[1],
+  type: 'pot',
+  amount,
+  winners,
+  shares: winners.map(() => amount / winners.length),
+  table: { ...PLAYING[1].table, hand },
+})
+
+test('a hand with side pots counts them all, and everyone who won any of them', () => {
+  // Neither of the second hand's pots is as big as the first hand's, but together they are bigger.
+  const messages = [pot(1, 10, ['A']), pot(2, 6, ['B']), pot(2, 7, ['C'])]
+  expect(biggestPot(messages)).toEqual({ hand: 2, amount: 13, winners: ['B', 'C'] })
+})
+
+test('of two hands that paid out the same, the biggest pot is the first', () => {
+  const messages = [pot(1, 10, ['A']), pot(2, 6, ['B']), pot(2, 4, ['C']), pot(3, 9, ['D'])]
+  expect(biggestPot(messages)).toEqual({ hand: 1, amount: 10, winners: ['A'] })
+})
+
+test("chips that went back to whoever bet them aren't part of the biggest pot", () => {
+  const returned: TableMessage = {
+    ...PLAYING[1],
+    type: 'returned',
+    name: 'B',
+    amount: 50,
+    table: { ...PLAYING[1].table, hand: 2 },
+  }
+  const messages = [pot(1, 10, ['A']), returned, pot(2, 8, ['B'])]
+  expect(biggestPot(messages)).toEqual({ hand: 1, amount: 10, winners: ['A'] })
+})
+
+test('a game that ends before any pot is paid has no biggest pot', () => {
+  expect(biggestPot(PLAYING.slice(0, 2))).toBeNull()
 })
