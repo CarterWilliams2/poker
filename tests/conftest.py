@@ -1,3 +1,9 @@
+import os
+
+# Runs numba's kernels as plain Python, so coverage can measure them (see cfr.py). It has to
+# be set before numba is first imported.
+os.environ["NUMBA_DISABLE_JIT"] = "1"
+
 import pytest
 from card import Card
 from game import Game
