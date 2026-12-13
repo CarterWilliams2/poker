@@ -3,7 +3,8 @@ import os
 import sys
 import time
 from agents import AGENTS
-from benchmarking import SUITE, SUITE_VERSION, json_path_problem, run_benchmark
+from benchmarking import SUITE, SUITE_VERSION, run_benchmark
+from output_files import output_path_problem, replacing
 
 def main():
     parser = argparse.ArgumentParser(
@@ -21,7 +22,7 @@ def main():
     if args.workers < 1:
         parser.error("--workers must be at least 1")
     # Checked before playing, so a bad path doesn't throw the whole run away at the end.
-    problem = args.json and json_path_problem(args.json)
+    problem = args.json is not None and output_path_problem(args.json)
     if problem:
         parser.error(f"can't save --json: {problem}")
 
@@ -37,10 +38,11 @@ def main():
     result = run_benchmark(AGENTS[args.bot], args.bot, args.workers, on_matchup=on_matchup)
     print(f"Done in {time.perf_counter() - start:.1f}s\n", file=sys.stderr)
     print(result.report(), end="")
-    if args.json:
-        # Made before the file is opened, which empties it, so a failure leaves it as it was.
+    if args.json is not None:
+        # Made before the file is touched, and written all at once, so a failure leaves it as
+        # it was.
         text = result.to_json()
-        with open(args.json, "w", encoding="utf-8", newline="\n") as file:
+        with replacing(args.json) as file:
             file.write(text)
         print(f"\nSaved to {args.json}", file=sys.stderr)
 

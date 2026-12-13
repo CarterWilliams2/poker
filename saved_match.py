@@ -71,22 +71,19 @@ a checksum that doesn't match, a random source that would only ever give zeros, 
 that doesn't add up, such as a busted player with chips. save_match runs the same checks on
 what it makes, so it never saves a match that couldn't be restored.
 """
-import contextlib
 import hashlib
 import io
 import json
-import os
 import random
 import re
-import secrets
-import shutil
 from typing import IO, Callable
 from agent import Agent
 from agents import BOTS
-from benchmarking import describe_bot, json_path_problem
+from benchmarking import describe_bot
 from blinds import BlindLevel, BlindSchedule
 from game import Action, Game
 from match import MAX_PLAYERS, MIN_PLAYERS, Match, MatchEvent
+from output_files import output_path_problem, replacing
 from player import Player
 
 SAVE_FORMAT = 1
@@ -231,13 +228,7 @@ def save_path_problem(path: str):
     """Why write_saved_match_file couldn't save to path, or None if it can: any reason
     benchmarking.json_path_problem gives, or a folder that can't take a new file, which the
     save is written to first. Ask before playing, so a bad path doesn't lose the match."""
-    problem = json_path_problem(path)
-    if problem:
-        return problem
-    folder = os.path.dirname(_target(path))
-    if not os.access(folder, os.W_OK | os.X_OK):
-        return f"{folder} can't take a new file, which saving writes first"
-    return None
+    return output_path_problem(path, "saving")
 
 
 def write_saved_match_file(saved: dict, path: str):
@@ -246,41 +237,11 @@ def write_saved_match_file(saved: dict, path: str):
     whatever was at path is left as it was, such as the save a match was resumed from. The
     new file is flushed to disk before it takes path's place. A file already at path keeps
     its permissions, a new one gets the usual ones for a new file (0o666 less the umask), and
-    a link is written through, to the file it leads to."""
+    a link is written through, to the file it leads to. See output_files.replacing."""
     text = io.StringIO()
     write_saved_match(saved, text)
-    target = _target(path)
-    handle, temporary = _new_file(os.path.dirname(target))
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
-            file.write(text.getvalue())
-            file.flush()
-            os.fsync(file.fileno())
-        if os.path.exists(target):
-            shutil.copymode(target, temporary)
-        os.replace(temporary, target)
-    except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(temporary)
-        raise
-
-
-def _new_file(folder: str):
-    """Makes a new, empty file in folder with a name no other file has, and returns it open
-    for writing and its path. Like a file open makes, and unlike one from tempfile.mkstemp,
-    which only its owner can read, it has 0o666 less the umask. The umask is applied as the
-    file is made, rather than read, which would mean changing it for every thread."""
-    while True:
-        path = os.path.join(folder, f".saved-match-{secrets.token_hex(8)}.tmp")
-        try:
-            return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666), path
-        except FileExistsError:
-            continue
-
-
-def _target(path: str):
-    """The file writing to path writes to, through a link, as an absolute path."""
-    return os.path.abspath(os.path.realpath(path) if os.path.islink(path) else path)
+    with replacing(path, ".saved-match-") as file:
+        file.write(text.getvalue())
 
 
 def checksum(saved: dict):

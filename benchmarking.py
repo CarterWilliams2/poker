@@ -20,12 +20,13 @@ such a change fails a test rather than quietly moving every score.
 import inspect
 import json
 import math
-import os
 import random
 from dataclasses import dataclass, field
 from typing import Callable
 from agents import AGENTS, BOTS
 from simulation import Builder, CashSimulation
+# Kept here too, where benchmark.py and older code import it from.
+from output_files import json_path_problem  # noqa: F401
 
 # 1: the first suite. 2: the hand strength bots price calls on what calling can win, and split
 # ties between every hand in them.
@@ -211,23 +212,3 @@ def describe_bot(name: str):
                             f"JSON can save.") from error
         settings[parameter] = value
     return {"agent": kind.__name__, "settings": settings}
-
-
-def json_path_problem(path: str):
-    """Why a result couldn't be saved to path, or None if it can. benchmark.py asks before
-    playing, so a bad --json path doesn't throw a whole run away at the end."""
-    # A link is written through, to the file it links to, which needn't exist yet but needs a
-    # folder that does.
-    target = os.path.realpath(path) if os.path.islink(path) else path
-    folder = os.path.dirname(os.path.abspath(target))
-    if os.path.isdir(target):
-        return f"{path} is a folder"
-    if not os.path.isdir(folder):
-        return f"there's no folder {folder}"
-    if os.path.exists(target):
-        # Writing over a file only needs write permission on the file, whatever its folder's.
-        return None if os.access(path, os.W_OK) else f"{path} can't be written to"
-    # Making a file needs write permission on its folder, and search (execute) permission too.
-    if not os.access(folder, os.W_OK | os.X_OK):
-        return f"{folder} can't be written to"
-    return None

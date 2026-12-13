@@ -433,23 +433,33 @@ class Game:
                 to_act = [p for p in after if self._can_act(p)]
 
     def is_legal(self, player: Player, action: Action, amount: int):
+        """Whether the rules let player make this move now. A move that isn't one at all, an
+        action that isn't an Action or an amount that isn't a whole number of chips (an int,
+        and not a bool), raises TypeError instead: it's a bug in whatever made it, and asking
+        again wouldn't fix it."""
+        if not isinstance(action, Action):
+            raise TypeError(f"{player.name} tried to make the move {action!r}, which isn't an "
+                            f"Action.")
+        if not isinstance(amount, int) or isinstance(amount, bool):
+            raise TypeError(f"{player.name} tried to {action.value} with an amount of "
+                            f"{amount!r}, which isn't a whole number of chips.")
+        if action == Action.FOLD:
+            return True
         if action == Action.CHECK:
             return player.committed_this_round == self._current_bet
         if action == Action.CALL:
             # With nothing to call, it's a check, as LegalActions has it.
             return player.committed_this_round < self._current_bet
-        if action == Action.RAISE:
-            # Once everyone else is all-in or folded, nobody could call a raise.
-            if not any(self._can_act(p) for p in self._seated if p is not player):
-                return False
-            bet_after_acting = self._bet_after_acting.get(player)
-            if bet_after_acting is not None and self._current_bet - bet_after_acting < self._min_raise:
-                return False
-            all_in_total = player.committed_this_round + player.chips
-            if amount > all_in_total or amount <= self._current_bet:
-                return False
-            return amount >= self._current_bet + self._min_raise or amount == all_in_total
-        return True
+        # A raise. Once everyone else is all-in or folded, nobody could call it.
+        if not any(self._can_act(p) for p in self._seated if p is not player):
+            return False
+        bet_after_acting = self._bet_after_acting.get(player)
+        if bet_after_acting is not None and self._current_bet - bet_after_acting < self._min_raise:
+            return False
+        all_in_total = player.committed_this_round + player.chips
+        if amount > all_in_total or amount <= self._current_bet:
+            return False
+        return amount >= self._current_bet + self._min_raise or amount == all_in_total
 
     def _apply_action(self, player: Player):
         action, amount = self._get_action(player, self)

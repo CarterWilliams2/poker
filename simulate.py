@@ -7,6 +7,7 @@ from agents import AGENTS
 from blinds import BlindSchedule, parse_levels
 from hand_history import HandHistoryWriter
 from match import MIN_PLAYERS, MAX_PLAYERS
+from output_files import output_path_problem, replacing
 from simulation import CashSimulation, Simulation
 
 def main():
@@ -55,6 +56,10 @@ def main():
         parser.error("--hands must be at least 1")
     if args.workers is not None and args.workers < 1:
         parser.error("--workers must be at least 1")
+    if args.chips < 1:
+        parser.error("--chips must be at least 1")
+    if args.max_hands < 1:
+        parser.error("--max-hands must be at least 1")
     try:
         levels = parse_levels(args.levels, args.big_blind_ante)
         args.schedule = BlindSchedule(levels, args.hands_per_level if len(levels) > 1 else None)
@@ -64,6 +69,12 @@ def main():
         parser.error("--big-blind-ante needs a level with an ante, like --levels 1/2/2")
     if args.hands is not None and len(levels) > 1:
         parser.error("--hands plays every hand from fresh stacks, so --levels can only have one")
+    # Every setting is checked before the history is touched. Then it's written to a new file
+    # that only takes the old one's place once the run is over, so a run that fails or is
+    # stopped part way leaves the old history as it was.
+    problem = args.history is not None and output_path_problem(args.history)
+    if problem:
+        parser.error(f"can't save --history: {problem}")
 
     rng = random.Random(args.seed)
     # With workers, seats hold each bot's builder, so every game or deal builds its own.
@@ -71,15 +82,14 @@ def main():
               AGENTS[kind] if args.workers else AGENTS[kind](random.Random(rng.random())))
              for i, kind in enumerate(kinds)]
     deck_rng = random.Random(rng.random())
-    history_file = (open(args.history, "w", encoding="utf-8", newline="\n") if args.history
-                    else nullcontext())
+    history_file = replacing(args.history) if args.history is not None else nullcontext()
     with history_file as file:
-        history = HandHistoryWriter(file) if args.history else None
+        history = HandHistoryWriter(file) if args.history is not None else None
         if args.hands is not None:
             measure_chips(seats, args, deck_rng, history)
         else:
             count_wins(seats, args, deck_rng, history)
-    if args.history:
+    if args.history is not None:
         print(f"Hand histories saved to {args.history}")
 
 def count_wins(seats, args, rng, history):

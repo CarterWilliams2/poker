@@ -708,7 +708,7 @@ def test_a_new_save_gets_the_permissions_a_new_file_would(tmp_path, umask):
 def test_a_save_never_writes_over_a_file_it_didnt_make(tmp_path, monkeypatch):
     # Such as another save's file, made at the same moment with the same name.
     names = iter(["taken", "taken", "free"])
-    monkeypatch.setattr("saved_match.secrets.token_hex", lambda size: next(names))
+    monkeypatch.setattr("output_files.secrets.token_hex", lambda size: next(names))
     (tmp_path / ".saved-match-taken.tmp").write_text("another save")
     write_saved_match_file(base(), str(tmp_path / "match.json"))
     assert (tmp_path / ".saved-match-taken.tmp").read_text() == "another save"
@@ -723,7 +723,8 @@ def test_a_save_is_on_disk_before_it_takes_the_files_place(tmp_path, monkeypatch
     real_fsync, real_replace = os.fsync, os.replace
 
     def fsync(handle):
-        steps.append(("fsync", handle))
+        # Everything written has reached the file by then.
+        steps.append(("fsync", os.fstat(handle).st_size))
         real_fsync(handle)
 
     def replace(source, destination):
@@ -735,6 +736,7 @@ def test_a_save_is_on_disk_before_it_takes_the_files_place(tmp_path, monkeypatch
     write_saved_match_file(base(), str(path))
     assert [step for step, _ in steps] == ["fsync", "replace"]
     assert steps[1][1] == "match.json" and read(path) == base()
+    assert steps[0][1] == os.path.getsize(path)
 
 
 def test_a_save_path_is_checked_before_playing(tmp_path, monkeypatch):

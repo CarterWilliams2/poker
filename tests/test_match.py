@@ -53,6 +53,25 @@ def test_illegal_action_raises_instead_of_asking_forever():
         match.play_hand()
 
 
+@pytest.mark.parametrize("move, message", [
+    # Codex's cases: a string that only looks like a call, and a fraction of a chip.
+    (("call", 0), "A tried to make the move 'call', which isn't an Action"),
+    ((Action.RAISE, 4.5), "A tried to raise with an amount of 4.5, which isn't a whole number"),
+    ((Action.CALL, True), "A tried to call with an amount of True, which isn't a whole number"),
+    ((Action.FOLD, None), "A tried to fold with an amount of None"),
+])
+def test_a_move_that_isnt_one_stops_the_match_before_anyone_sees_it(move, message):
+    seen = []
+    match = Match([("A", always(move)), ("B", always(FOLD))], 100, 1, 2,
+                  on_action=lambda *args: seen.append(args), on_event=seen.append)
+    with pytest.raises(TypeError, match=message):
+        match.play_hand()
+    # Only the hand starting and the blinds: no action, and no chips moved for it.
+    assert [type(event).__name__ for event in seen] == ["HandStarted", "BlindsPosted"]
+    assert match.game.history == []
+    assert match.game.pot == 3
+
+
 def test_on_action_sees_every_decision():
     seen = []
     match = Match([("A", always(FOLD)), ("B", always(FOLD))], 100, 1, 2,

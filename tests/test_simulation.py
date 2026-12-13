@@ -1,9 +1,10 @@
 import random
 import pytest
+from agents import AGENTS
 from game import Action
 from random_agent import RandomAgent
 from simulation import (AgentRecord, CashResults, CashSimulation, ChipRecord, Simulation,
-                        SimulationResults)
+                        SimulationResults, _add_game)
 
 FOLD = (Action.FOLD, 0)
 CHECK = (Action.CHECK, 0)
@@ -154,3 +155,45 @@ def test_chip_records_with_no_deals_are_zero():
     assert record.bb_per_100 == 0
     assert record.margin == float("inf")
     assert CashResults({"A": record}).ranked() == [("A", record)]
+
+
+@pytest.mark.parametrize("kind", [Simulation, CashSimulation])
+@pytest.mark.parametrize("chips", [0, -1])
+def test_a_simulation_needs_chips_to_start_with(kind, chips):
+    # Otherwise every game would end before it began, with nobody to place.
+    seats = [("A", RandomAgent(random.Random(1))), ("B", RandomAgent(random.Random(2)))]
+    with pytest.raises(ValueError, match=f"starting_chips must be at least 1, got {chips}"):
+        kind(seats, chips, 1, 2)
+
+
+def test_a_tournament_needs_at_least_one_hand():
+    seats = [("A", RandomAgent(random.Random(1))), ("B", RandomAgent(random.Random(2)))]
+    with pytest.raises(ValueError, match="max_hands must be at least 1, got 0"):
+        Simulation(seats, 100, 1, 2, max_hands=0)
+    Simulation(seats, 100, 1, 2, max_hands=None)
+
+
+def test_players_tied_for_the_lead_share_first_and_second():
+    # Codex's case: one hand of two calling bots, which ends level, so nobody wins, and
+    # neither came first.
+    seats = [("A", AGENTS["calling"](random.Random(1))), ("B", AGENTS["calling"](random.Random(2)))]
+    results = Simulation(seats, 100, 1, 2, max_hands=1, rng=random.Random(19)).run(1)
+    assert results.draws == 1
+    assert {name: (r.wins, r.places) for name, r in results.records.items()} == {
+        "A": (0, [1.5]), "B": (0, [1.5])}
+    # The order they're shown in stays as it was.
+    assert [name for name, _ in results.ranked()] == ["A", "B"]
+
+
+@pytest.mark.parametrize("standings, places", [
+    ([("A", 50), ("B", 20), ("C", 20), ("D", 20)], [1, 3, 3, 3]),
+    ([("A", 30), ("B", 30), ("C", 10), ("D", 0)], [1.5, 1.5, 3, 4]),
+    # Busted players keep the places they went out in, though they all have 0 chips.
+    ([("A", 100), ("B", 0), ("C", 0)], [1, 2, 3]),
+    ([("A", 60), ("B", 40)], [1, 2]),
+], ids=["three tied behind", "two tied ahead", "busted", "no ties"])
+def test_only_players_still_in_share_places(standings, places):
+    results = SimulationResults({name: AgentRecord() for name, _ in standings})
+    _add_game(results, standings, 10)
+    assert [results.records[name].places for name, _ in standings] == [[p] for p in places]
+    assert results.draws == (standings[0][1] == standings[1][1])
