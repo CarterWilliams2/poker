@@ -145,6 +145,14 @@ def test_geometric_leaves_out_stacks_that_folded():
         (Action.RAISE, geometric(70, 70, 3))
 
 
+def test_geometric_sizes_for_the_deepest_opponent_still_in():
+    # Three-handed, A raises to 30 and both call. On the flop B and C check to A's set of aces,
+    # with 70 and 270 left: C can still put in all of A's 170.
+    actions = [(Action.RAISE, 30), CALL, CALL, CHECK, CHECK, LOOK]
+    assert decide([200, 100, 300], actions, geometric=True) == \
+        (Action.RAISE, geometric(90, 170, 3))
+
+
 def test_geometric_raises_a_bet_by_the_pot_after_calling():
     # B bets 20 into 60, so A calls 20 into a pot of 100 with 150 behind, and raises on top.
     actions = [(Action.RAISE, 30), CALL, (Action.RAISE, 20), LOOK]
@@ -197,7 +205,7 @@ def test_river_value_waits_for_the_river(monkeypatch):
 
 def test_river_value_only_bets_into_one_opponent(monkeypatch):
     chance_of(monkeypatch, 0.6)
-    # Three-handed, everyone checks to C on the river.
+    # Three-handed, B and C check to A on the river.
     actions = [CALL, CALL, CHECK] + [CHECK] * 8 + [LOOK]
     assert decide([200, 200, 200], actions, river_value=0.55) == CHECK
 
