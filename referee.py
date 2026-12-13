@@ -490,12 +490,21 @@ class Referee:
         pots[0][0] += self._dead
         return pots
 
-    def _winnable(self, name: str):
-        """What name could win if they called now: every pot they'd then be in."""
+    def _call_odds(self, name: str):
+        """What name could win if they called now, and how much of the call is at risk, as
+        TableView's winnable and to_call_matched: the pots they'd then be in, less the chips
+        nobody else has put in or could still put in, which only ever come back."""
+        to_call = self.legal_actions(name).to_call
         put_in = {other: self._matched(other) for other in self._seats}
-        put_in[name] += self.legal_actions(name).to_call
-        return sum(amount for amount, eligible, _ in self._pots_from(put_in, self._in_hand())
-                   if name in eligible)
+        put_in[name] += to_call
+        pots = self._pots_from(put_in, self._in_hand())
+        # Chips past everyone else's make a last pot with name alone in it, and come back,
+        # but for what players still in with chips left could yet match.
+        can_match = max(chips + (self._stacks[other] if other not in self._folded else 0)
+                        for other, chips in put_in.items() if other != name)
+        back = max(0, put_in[name] - can_match)
+        return {"winnable": sum(amount for amount, eligible, _ in pots if name in eligible)
+                - back, "to_call_matched": max(0, to_call - back)}
 
     def _pot_awarded(self, event: PotAwarded):
         if self._phase == "betting":
@@ -674,7 +683,7 @@ class Referee:
             "big_blind": stakes.big_blind, "seats": self._seat_views(),
             "history": tuple(self._records), "legal": self.legal_actions(turn),
             "ante": stakes.ante, "big_blind_ante": stakes.big_blind_ante, "level": self._level,
-            "winnable": self._winnable(turn)}
+            **self._call_odds(turn)}
         shown = {name: getattr(view, name) for name in expected}
         shown["hand"], shown["community_cards"] = plain(view.hand), plain(view.community_cards)
         self._check_fields(f"{turn} was shown", shown, expected)

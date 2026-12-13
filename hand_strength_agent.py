@@ -105,12 +105,13 @@ def equity_parts(hand: list[Card], board: list[Card], opponents: int, samples: i
 
 
 def call_price(view: TableView):
-    """The share of what a call can win that it costs: to_call over view.winnable, or over
-    the pot after calling for a view without winnable. Calling pays when the hand's equity
-    beats it."""
+    """The share of what a call can win that it puts at risk: view.to_call_matched over
+    view.winnable, or to_call over the pot after calling for a view without them. Calling
+    pays when the hand's equity beats it."""
     to_call = view.legal.to_call
-    winnable = view.winnable if view.winnable is not None else view.pot + to_call
-    return to_call / winnable
+    if view.winnable is None:
+        return to_call / (view.pot + to_call)
+    return view.to_call_matched / view.winnable
 
 # Every starting hand as a pair of card codes, in itertools.combinations order over a fresh
 # deck, with its Chen score.

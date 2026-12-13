@@ -341,8 +341,11 @@ def test_the_call_price_is_the_share_of_what_calling_can_win_that_it_costs():
     view = view_at([100, 1000], [CALL, CHECK, (Action.RAISE, 500), LOOK])
     assert call_price(view) == 90 / 200
     # A view built without winnable falls back on the whole pot after calling.
-    without = dataclasses.replace(view, winnable=None)
+    without = dataclasses.replace(view, winnable=None, to_call_matched=None)
     assert call_price(without) == 90 / (520 + 90)
+    # Only the part of a call someone can match is at risk: against a big blind all in for
+    # 7, calling 5 more risks 2 to win 14.
+    assert call_price(view_at([100, 7], [LOOK])) == 2 / 14
 
 
 @pytest.mark.parametrize("bot", ["strength", "tuned", "tight", "sharp"])

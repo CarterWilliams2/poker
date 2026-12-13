@@ -55,13 +55,19 @@ class TableView:
     hand, antes included, and committed_this_hand includes the player's ante, but an ante is
     never part of committed_this_round or current_bet.
 
-    winnable is what the player can win this hand if they call, their own chips included:
-    every chip in the pots they'd be in, as Game pays them. That's the big blind ante, if any,
-    which is dead money in the main pot, and from every player dealt in, folded or not, what
-    they've put in up to what the player will have once they've called. It can be less than
-    pot plus to_call, as chips a bet goes past what the player can call with come back to the
-    bettor or go to a side pot. With nothing to call, it's what the player can win by
-    checking. It's None in a view built without it, such as by hand in a test."""
+    winnable and to_call_matched say what a call is worth. Some of to_call may be more than
+    anyone else has put in or can still put in, such as a call of the big blind when the big
+    blind is all in for less and nobody else can bet. That part only ever comes back, so
+    to_call_matched is the rest, the part of the call that's at risk, and the player's total
+    for winnable is what they'll have once they've called, less that part. winnable is then
+    what the player can win this hand if they call, their own chips included: every chip in
+    the pots they'd be in, as Game pays them. That's the big blind ante, if any, which is dead
+    money in the main pot, and from every player dealt in, folded or not, what they've put in
+    up to the player's total. It can be less than pot plus to_call, as chips a bet goes past
+    what the player can call with come back to the bettor or go to a side pot. With nothing to
+    call, it's what the player can win by checking. Calling pays when the chance of winning
+    beats to_call_matched over winnable (see hand_strength_agent.call_price). Both are None in
+    a view built without them, such as by hand in a test, or for a player not dealt in."""
     name: str
     hand: tuple[Card, ...]
     chips: int
@@ -82,6 +88,7 @@ class TableView:
     big_blind_ante: bool = False
     level: int = 1
     winnable: int | None = None
+    to_call_matched: int | None = None
 
     @property
     def button(self):
@@ -112,7 +119,7 @@ class TableView:
             ante=game.stakes.ante,
             big_blind_ante=game.stakes.big_blind_ante,
             level=game.level,
-            winnable=_winnable(player, game),
+            **_call_odds(player, game),
         )
 
 @dataclass(frozen=True)
@@ -160,14 +167,21 @@ class HandResult:
             won={p.name: p.chips - chips_before[p] for p in game.seated},
         )
 
-def _winnable(player: Player, game: Game):
-    """TableView.winnable, by the rules Game._build_pots makes the pots with."""
+def _call_odds(player: Player, game: Game):
+    """TableView.winnable and to_call_matched, by the rules Game._build_pots makes the pots
+    with, or None for a player not dealt in."""
+    if player not in game.seated:
+        return {"winnable": None, "to_call_matched": None}
     # Only a big blind ante is left out of what the others have to match.
     dead = {p: p.ante_this_hand if game.stakes.big_blind_ante else 0 for p in game.seated}
+    matched = {p: p.committed_this_hand - dead[p] for p in game.seated}
+    others = [p for p in game.seated if p is not player]
+    # The most anyone else has put in, or can, with what they have left if they're still in.
+    most = max(matched[p] + (0 if p.folded else p.chips) for p in others)
     to_call = min(game.current_bet - player.committed_this_round, player.chips)
-    mine = player.committed_this_hand - dead[player] + to_call
-    return sum(dead.values()) + mine + sum(min(p.committed_this_hand - dead[p], mine)
-                                           for p in game.seated if p is not player)
+    mine = min(matched[player] + to_call, most)
+    return {"winnable": sum(dead.values()) + mine + sum(min(matched[p], mine) for p in others),
+            "to_call_matched": max(0, mine - matched[player])}
 
 def _seat_views(game: Game):
     return tuple(SeatView(p.name, p.chips, p.committed_this_round, p.committed_this_hand,
