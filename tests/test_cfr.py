@@ -198,6 +198,36 @@ def test_kuhn_solves_to_its_value(kuhn, variant):
     assert calls[0] < 0.01 and calls[2] > 0.99
 
 
+def test_dcfr_leaves_its_first_iteration_alone(kuhn):
+    # With nothing yet to discount, DCFR's first iteration adds what a plain CFR pass does.
+    dcfr, plain = Solver(kuhn, "dcfr").run(1), Solver(kuhn, "cfr").run(1)
+    assert np.allclose(dcfr.strategy_sum, plain.strategy_sum)
+    first = kuhn.infoset_player == 0
+    assert np.allclose(dcfr.regret[first], plain.regret[first])
+
+
+def test_dcfr_discounts_once_an_iteration(kuhn):
+    solver = Solver(kuhn, "dcfr").run(1)
+    regret, strategy_sum = solver.regret.copy(), solver.strategy_sum.copy()
+    solver.run(1)
+    # Before iteration 2 adds anything, positive regrets are scaled by 1^1.5/(1^1.5+1),
+    # negative ones by 1^0/(1^0+1), and the average's total by (1/2)^2.
+    regret *= np.where(regret > 0, 0.5, 0.5)
+    strategy_sum *= 0.25
+    for traverser in (0, 1):
+        cfr._iterate(*kuhn.arrays(), kuhn.action_count, regret, strategy_sum, traverser, 1.0)
+    assert np.allclose(solver.regret, regret) and np.allclose(solver.strategy_sum, strategy_sum)
+
+
+def test_dcfr_discount_factors():
+    regret, strategy_sum = np.array([[2.0, -2.0]]), np.array([[1.0, 1.0]])
+    cfr._discount(regret, strategy_sum, 3)
+    # Two iterations done: positive regrets times 2^1.5/(2^1.5+1), negative times 1/2.
+    assert regret[0, 0] == pytest.approx(2 * 2 ** 1.5 / (2 ** 1.5 + 1))
+    assert regret[0, 1] == pytest.approx(-1)
+    assert strategy_sum[0, 0] == pytest.approx((2 / 3) ** 2)
+
+
 def test_vanilla_cfr_converges_more_slowly(kuhn):
     distances = [exploitability(kuhn, Solver(kuhn, "cfr").run(n).average_strategy())
                  for n in (10, 100, 1000)]
@@ -227,20 +257,48 @@ def test_mccfr_repeats_from_a_seed(kuhn):
     assert not np.array_equal(first.strategy_sum, MCCFR(kuhn, 6).run(200).strategy_sum)
 
 
+def test_mccfr_draws_from_lecuyers_combined_generator(kuhn):
+    # Worked by hand from L'Ecuyer (1988), with Python's integers.
+    first, second = 2 ** 40 % 2147483562 + 1, 2 ** 40 // 2147483562 + 1
+    expected = []
+    for _ in range(5):
+        first, second = first * 40014 % 2147483563, second * 40692 % 2147483399
+        combined = first - second
+        expected.append((combined if combined >= 1 else combined + 2147483562) / 2147483563)
+    state = MCCFR(kuhn, 2 ** 40).state
+    assert [cfr._uniform(state) for _ in range(5)] == expected
+
+
 def test_bad_settings_are_refused(kuhn):
     with pytest.raises(ValueError, match="variant"):
         Solver(kuhn, "cfr++")
     with pytest.raises(ValueError, match="seed"):
-        MCCFR(kuhn, 0)
+        MCCFR(kuhn, -1)
+    with pytest.raises(ValueError, match="seed"):
+        MCCFR(kuhn, 2147483562 * 2147483398)
+
+
+def test_each_seed_starts_the_generator_somewhere_new(kuhn):
+    # Seeds map one to one onto the generator's starting states, top and bottom included.
+    top = 2147483562 * 2147483398 - 1
+    assert MCCFR(kuhn, 0).state.tolist() == [1, 1]
+    assert MCCFR(kuhn, top).state.tolist() == [2147483562, 2147483398]
+    assert MCCFR(kuhn, top - 2147483562).state.tolist() == [2147483562, 2147483397]
 
 
 # Solvers, compiled
 
 COMPILED = """
 import json, cfr, cfr_games
+from tests.test_cfr import random_strategy
 kuhn, leduc = cfr.build_tree(cfr_games.Kuhn()), cfr.build_tree(cfr_games.Leduc())
-out = {"kuhn": {v: cfr.Solver(kuhn, v).run(50).regret.tolist() for v in cfr.VARIANTS},
+solvers = {v: cfr.Solver(kuhn, v).run(50) for v in cfr.VARIANTS}
+out = {"kuhn": {v: [s.regret.tolist(), s.strategy_sum.tolist()] for v, s in solvers.items()},
        "mccfr": cfr.MCCFR(kuhn, 9).run(500).strategy_sum.tolist()}
+kind, _, infoset, first, count, probability, payoff = leduc.arrays()
+mixed = random_strategy(leduc, 11)
+out["values"] = cfr._values(kind, infoset, first, count, probability, payoff, mixed).tolist()
+out["responses"] = [cfr.best_response_value(leduc, mixed, seat) for seat in (0, 1)]
 for v in ("cfr+", "dcfr"):
     strategy = cfr.Solver(leduc, v).run(1000).average_strategy()
     out[v] = [cfr.exploitability(leduc, strategy), cfr.game_value(leduc, strategy)]
@@ -248,7 +306,7 @@ print(json.dumps(out))
 """
 
 
-def test_compiled_kernels_match_plain_python_and_solve_leduc(kuhn):
+def test_compiled_kernels_match_plain_python_and_solve_leduc(kuhn, leduc):
     env = {**os.environ, "NUMBA_DISABLE_JIT": "0"}
     run = subprocess.run([sys.executable, "-c", COMPILED], env=env, capture_output=True,
                          text=True, timeout=300,
@@ -256,8 +314,15 @@ def test_compiled_kernels_match_plain_python_and_solve_leduc(kuhn):
     assert run.returncode == 0, run.stderr
     out = json.loads(run.stdout)
     for variant in cfr.VARIANTS:
-        assert np.allclose(out["kuhn"][variant], Solver(kuhn, variant).run(50).regret)
+        solver = Solver(kuhn, variant).run(50)
+        assert np.allclose(out["kuhn"][variant], [solver.regret, solver.strategy_sum])
     assert np.allclose(out["mccfr"], MCCFR(kuhn, 9).run(500).strategy_sum)
+    mixed = random_strategy(leduc, 11)
+    kind, _, infoset, first, count, probability, payoff = leduc.arrays()
+    assert np.allclose(out["values"], cfr._values(kind, infoset, first, count, probability,
+                                                  payoff, mixed))
+    assert np.allclose(out["responses"],
+                       [cfr.best_response_value(leduc, mixed, seat) for seat in (0, 1)])
     for variant in ("cfr+", "dcfr"):
         distance, value = out[variant]
         assert distance < 1e-3

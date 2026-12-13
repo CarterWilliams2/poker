@@ -28,10 +28,12 @@ VARIANTS = ("cfr", "cfr+", "dcfr")
 # DCFR's discounts, the ones Brown and Sandholm recommend.
 ALPHA, BETA, GAMMA = 1.5, 0.0, 2.0
 
-# The Park-Miller generator. Its arithmetic fits in 64-bit ints, so compiled and plain Python
-# runs draw the same numbers.
-_MODULUS = 2147483647
-_MULTIPLIER = 48271
+# L'Ecuyer's combined generator (1988), whose period is about 2.3e18. Its arithmetic fits in
+# 64-bit ints, so compiled and plain Python runs draw the same numbers.
+_MODULI = (2147483563, 2147483399)
+_MULTIPLIERS = (40014, 40692)
+# One seed for each starting state, so different seeds never start the same.
+_MAX_SEED = (_MODULI[0] - 1) * (_MODULI[1] - 1)
 
 
 @dataclass
@@ -200,9 +202,12 @@ class Solver:
             if self.variant == "cfr":
                 self._pass(-1, 1.0)
                 continue
+            # Once an iteration. A pass only adds to its traverser's rows, and scaling the
+            # other player's regrets by a positive factor doesn't change what regret matching
+            # plays, so this is the same as discounting each player just before its own pass.
+            if self.variant == "dcfr":
+                _discount(self.regret, self.strategy_sum, t)
             for traverser in (0, 1):
-                if self.variant == "dcfr":
-                    _discount(self.regret, self.strategy_sum, t)
                 self._pass(traverser, float(t) if self.variant == "cfr+" else 1.0)
                 if self.variant == "cfr+":
                     np.maximum(self.regret, 0.0, out=self.regret)
@@ -238,11 +243,21 @@ def average_strategy(tree: Tree, strategy_sum):
 
 
 @njit
+def _uniform(state):
+    """The generator's next number, strictly between 0 and 1, advancing state."""
+    state[0] = state[0] * _MULTIPLIERS[0] % _MODULI[0]
+    state[1] = state[1] * _MULTIPLIERS[1] % _MODULI[1]
+    combined = state[0] - state[1]
+    if combined < 1:
+        combined += _MODULI[0] - 1
+    return combined / _MODULI[0]
+
+
+@njit
 def _sample(weights, count, state):
     """An index below count drawn with the given weights, advancing the generator in
-    state[0]."""
-    state[0] = state[0] * _MULTIPLIER % _MODULUS
-    roll = state[0] / _MODULUS
+    state."""
+    roll = _uniform(state)
     for index in range(count - 1):
         roll -= weights[index]
         if roll < 0:
@@ -305,11 +320,13 @@ class MCCFR:
     player. The same seed always gives the same strategy."""
 
     def __init__(self, tree: Tree, seed: int = 1):
-        if not 0 < seed < _MODULUS:
-            raise ValueError(f"The seed must be between 1 and {_MODULUS - 1}.")
+        if not 0 <= seed < _MAX_SEED:
+            raise ValueError(f"The seed must be from 0 to {_MAX_SEED - 1}.")
         self.tree = tree
         self.regret, self.strategy_sum = tree.empty(), tree.empty()
-        self.state = np.array([seed], np.int64)
+        # Each part of the generator starts between 1 and its modulus less 1.
+        first, second = divmod(seed, _MODULI[0] - 1)
+        self.state = np.array([second + 1, first + 1], np.int64)
         self.iterations = 0
 
     def run(self, iterations: int):
