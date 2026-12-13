@@ -17,7 +17,7 @@ it plays, so a saved match can rebuild it by name.
 """
 import random
 from game import Action, Street
-from hand_strength_agent import TUNED_SETTINGS, HandStrengthAgent, equity
+from hand_strength_agent import TUNED_SETTINGS, HandStrengthAgent, call_price, equity
 from table_view import TableView
 
 # A thin value bet on the river is this fraction of the pot.
@@ -57,8 +57,7 @@ class SharpAgent(HandStrengthAgent):
         chance = equity(list(view.hand), list(view.community_cards), len(in_hand),
                         self._samples, self._rng, len(raisers), self._raiser_floor)
         should_raise = chance >= self._postflop_raise
-        price = legal.to_call / (view.pot + legal.to_call)
-        should_call = chance > price + self._call_margin
+        should_call = chance > call_price(view) + self._call_margin
         if should_raise and legal.can_raise:
             return Action.RAISE, self._raise_to(view)
         if (self._river_value is not None and view.street == Street.RIVER and len(in_hand) == 1

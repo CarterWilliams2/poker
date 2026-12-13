@@ -12,6 +12,7 @@ from match import Match, MatchOver, PlayerBusted
 from player import Player
 from referee import SPOTS, Audited, HistoryCheck, Referee, RuleBroken
 from simulation import Simulation
+from table_view import TableView
 
 BLINDS = (2, 5)
 BOTS = ("fuzz", "random", "calling", "fuzz", "random", "calling", "random", "fuzz")
@@ -832,6 +833,8 @@ def test_every_view_an_agent_gets_is_checked():
                 ("hand", view.hand[::-1]), ("history", view.history[:-1] + (None,)),
                 ("seats", view.seats[::-1]), ("street", Street.SHOWDOWN),
                 ("ante", view.ante + 1), ("big_blind_ante", True), ("level", 2),
+                ("winnable", view.winnable + 1), ("winnable", None),
+                ("to_call_matched", view.to_call_matched + 1),
                 ("legal", dataclasses.replace(legal, to_call=legal.to_call + 1)),
                 ("legal", dataclasses.replace(legal, can_check=not legal.can_check)),
                 ("legal", dataclasses.replace(legal, max_raise_to=None)
@@ -853,7 +856,7 @@ def test_every_view_an_agent_gets_is_checked():
     match.run(max_hands=10)
     referee.finish()
     # Every lie was caught at every decision.
-    assert len(caught) >= 10 * 14 and len(caught) % 14 == 0
+    assert len(caught) >= 10 * 17 and len(caught) % 17 == 0
 
 
 def test_a_games_payouts_are_checked_against_the_pots_paid():
@@ -983,3 +986,59 @@ def test_an_agent_asked_or_told_about_another_seat_is_caught():
     match = Match(seats, 30, 1, 2, rng=random.Random(4), on_event=referee)
     with pytest.raises(RuleBroken, match="P1's agent was told how the hand went for P2"):
         match.play_hand()
+
+
+@pytest.mark.parametrize("schedule", [
+    BlindSchedule((BlindLevel(1, 2),)),
+    BlindSchedule((BlindLevel(1, 2, 1),)),
+    BlindSchedule((BlindLevel(1, 2, 2, big_blind_ante=True),)),
+], ids=["blinds", "antes", "big blind antes"])
+def test_what_a_call_can_win_is_checked_against_the_pots_it_would_make(schedule):
+    # Short stacks and fuzzed bets make side pots, and bets past what others can call with.
+    referee = Referee(None, None, schedule=schedule)
+    shown = []
+
+    class Watching:
+        def __init__(self, seat):
+            self._agent = FuzzAgent(random.Random(seat))
+
+        def __call__(self, view):
+            shown.append(view)
+            return self._agent(view)
+
+    names = [f"P{seat}" for seat in range(1, 6)]
+    seats = [(name, Audited(Watching(seat), referee, name)) for seat, name in enumerate(names)]
+    for seed in range(4):
+        match = Match(seats, 40, rng=random.Random(seed), on_event=referee, schedule=schedule)
+        match.run(max_hands=60)
+    referee.finish()
+    short = [view for view in shown if view.winnable < view.pot + view.legal.to_call]
+    # Calls all in for less than a bet, some with two or more players going past them into a
+    # side pot. A folded player never has, since folding leaves them at most what the caller
+    # had matched, so in a pot the caller can win in full.
+    assert any(view.legal.to_call == view.chips for view in short)
+    assert any(sum(not seat.folded and seat.committed_this_hand > view.committed_this_hand
+                   + view.legal.to_call for seat in view.seats) >= 2 for view in short)
+
+
+@pytest.mark.parametrize("chips, to_call_matched", [
+    ([100, 7], 2), ([100, 3], 0), ([100, 100, 7], 10), ([100, 3, 7], 7),
+    ([100, 3, 7, 100], 7)])
+def test_a_call_past_what_anyone_can_match_is_checked_too(chips, to_call_matched):
+    # A big blind all in for less leaves some of a call that nobody can ever match, unless
+    # someone still to act can. Four-handed, D folds first, with chips it can't match with.
+    referee = Referee(5, 10)
+    shown = []
+
+    def get_action(player, game):
+        view = TableView.for_player(player, game)
+        referee.check_view(view)
+        shown.append(view)
+        if player.name == "D":
+            return Action.FOLD, 0
+        return (Action.CALL, 0) if view.legal.can_call else (Action.CHECK, 0)
+
+    players = [Player(name, count) for name, count in zip("ABCD", chips)]
+    Game(players, 5, 10, get_action, on_event=referee).play_hand()
+    view = next(view for view in shown if view.name == "A")
+    assert view.to_call_matched == to_call_matched

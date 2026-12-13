@@ -19,7 +19,7 @@ from simulation import CashSimulation
 def test_the_suite_is_pinned():
     # Changing any of this changes every score, and so does changing how an opponent plays,
     # which the next two tests pin. Bump SUITE_VERSION and update these tests with it.
-    assert SUITE_VERSION == 1
+    assert SUITE_VERSION == 2
     assert (STARTING_CHIPS, SMALL_BLIND, BIG_BLIND, BOT_SEAT) == (100, 1, 2, "Bot")
     assert [(m.name, m.opponents, m.deals, m.seed) for m in SUITE] == [
         ("heads-up vs random", ("random",), 10_000, 501),
@@ -182,10 +182,12 @@ def test_every_worker_count_gives_the_same_score_and_the_same_json():
 
 
 def test_the_small_suite_score_is_pinned():
-    # Recorded when the benchmark was added, so a change to how it plays or scores shows up.
+    # Recorded when the benchmark was added, so a change to how it plays or scores shows up,
+    # and again when ties were split between every hand in them, which changed the
+    # three-handed table.
     result = run_benchmark(AGENTS["tuned"], "tuned", suite=SMALL)
-    assert [round(r.bb_per_100, 6) for r in result.results] == [60.833333, 249.444444]
-    assert round(result.score, 6) == 155.138889
+    assert [round(r.bb_per_100, 6) for r in result.results] == [60.833333, 223.333333]
+    assert round(result.score, 6) == 142.083333
 
 
 def test_a_bot_passed_in_is_scored_too():
