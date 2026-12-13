@@ -77,6 +77,8 @@ def test_illegal_actions_are_refused():
         g.apply(play(state, g.CALL), g.CALL)
     with pytest.raises(ValueError, match="isn't over"):
         g.won(state)
+    with pytest.raises(ValueError, match="is over"):
+        g.apply(play(state, g.FOLD), g.CALL)
 
 
 @pytest.mark.parametrize("chips, small, big", [((0, 5), 1, 2), ((5, 5), 0, 2), ((5, 5), 3, 2)])
@@ -118,6 +120,7 @@ def test_random_setups_reach_short_and_deep_stacks():
     (lambda m: m.setattr(g, "actor", lambda state: 1), "the model asks seat 1"),
     (lambda m: m.setattr(g, "is_over", lambda state: True), "says the hand is over"),
     (lambda m: m.setattr(g, "won", lambda state, showdown=0: 12345), "won"),
+    (lambda m: m.setattr(g, "apply", lambda state, action, amount=0: state), "in Game but not"),
 ])
 def test_disagreements_are_reported(monkeypatch, break_it, message):
     break_it(monkeypatch)

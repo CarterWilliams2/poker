@@ -2,7 +2,8 @@
 
 Each check deals a heads-up hand with random stacks and blinds and plays random legal actions
 through Game. At every decision the model must name the same player to act and the same
-legal actions as the player's TableView, and at the end of the hand the model must be over
+legal actions as the player's TableView, and must accept or refuse a few random probes, legal
+or not, as Game.is_legal does. At the end of the hand the model must be over
 and must agree with Game on what each player won. solver_check.py runs a million of these;
 the tests run a few thousand.
 """
@@ -43,6 +44,16 @@ def random_action(legal, rng: random.Random):
     return (Action.CHECK, 0) if can_check else (Action.CALL, 0)
 
 
+def random_probes(legal, rng: random.Random):
+    """A check, a call and a few raise amounts around the legal edges, as (Action, amount)."""
+    _, to_call, low, high = legal
+    edges = [amount for amount in (low, high) if amount is not None]
+    around = [edge + step for edge in edges for step in (-1, 0, 1)]
+    amounts = around or [to_call, to_call + 1, 2 * to_call + 1]
+    return [(Action.CHECK, 0), (Action.CALL, 0)] + \
+        [(Action.RAISE, rng.choice(amounts)) for _ in range(2)]
+
+
 def check_hand(rng: random.Random):
     """Plays one random hand through Game and the model side by side, and returns how many
     decisions it had. Raises Mismatch at the first disagreement."""
@@ -64,6 +75,18 @@ def check_hand(rng: random.Random):
         if engine != model:
             raise Mismatch(f"Legal actions differ: Game {engine}, model {model}, after "
                            f"{decisions} decisions from {chips} at {small}/{big}.")
+        for probe, probe_amount in random_probes(model, rng):
+            allowed = game.is_legal(player, probe, probe_amount)
+            try:
+                solver_game.apply(state, _ACTIONS[probe], probe_amount)
+            except ValueError:
+                accepted = False
+            else:
+                accepted = True
+            if allowed != accepted:
+                raise Mismatch(f"{probe.name} {probe_amount} is {'legal' if allowed else 'illegal'}"
+                               f" in Game but not in the model, after {decisions} decisions from "
+                               f"{chips} at {small}/{big}.")
         action, amount = random_action(model, rng)
         state = solver_game.apply(state, _ACTIONS[action], amount)
         decisions += 1
