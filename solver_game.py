@@ -2,9 +2,8 @@
 
 game.Game plays hands with Player objects, a deck and events, which is right for playing but
 far too slow to search millions of betting sequences. This module models only the betting of
-one heads-up hand, as a plain tuple of ints, by exactly the rules Game plays: who acts, what is
-legal, how a short all-in raise does or doesn't reopen the betting, when a street ends, and
-what each player wins. Cards aren't part of it; a solver deals them separately and says who
+one heads-up hand, as a plain tuple of ints, by the rules Game plays: who acts, what is legal,
+when a street ends, and what each player wins. Cards aren't part of it; a solver deals them separately and says who
 won the showdown. tests/test_solver_game.py and solver_check.py check it against Game.
 
 Seat 0 is the button. Heads-up the button posts the small blind and acts first before the
@@ -72,7 +71,10 @@ def _can_raise(chips, round_, bet, seat, amount):
 
 def apply(state, action: int, amount: int = 0):
     """The state after the seat to act does action. amount is the total to raise to this
-    round, and is ignored for the other actions. An illegal action raises ValueError."""
+    round, and is ignored for the other actions. An illegal action, or any action once the
+    hand is over, raises ValueError."""
+    if is_over(state):
+        raise ValueError("The hand is over.")
     street, _, chips, round_, hand, bet, min_raise, to_act, big_blind = state
     seat = to_act[0]
     can_check = round_[seat] == bet
