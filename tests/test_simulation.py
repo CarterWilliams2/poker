@@ -154,3 +154,19 @@ def test_chip_records_with_no_deals_are_zero():
     assert record.bb_per_100 == 0
     assert record.margin == float("inf")
     assert CashResults({"A": record}).ranked() == [("A", record)]
+
+
+@pytest.mark.parametrize("kind", [Simulation, CashSimulation])
+@pytest.mark.parametrize("chips", [0, -1])
+def test_a_simulation_needs_chips_to_start_with(kind, chips):
+    # Otherwise every game would end before it began, with nobody to place.
+    seats = [("A", RandomAgent(random.Random(1))), ("B", RandomAgent(random.Random(2)))]
+    with pytest.raises(ValueError, match=f"starting_chips must be at least 1, got {chips}"):
+        kind(seats, chips, 1, 2)
+
+
+def test_a_tournament_needs_at_least_one_hand():
+    seats = [("A", RandomAgent(random.Random(1))), ("B", RandomAgent(random.Random(2)))]
+    with pytest.raises(ValueError, match="max_hands must be at least 1, got 0"):
+        Simulation(seats, 100, 1, 2, max_hands=0)
+    Simulation(seats, 100, 1, 2, max_hands=None)

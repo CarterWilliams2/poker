@@ -35,6 +35,11 @@ def worker_pool(workers: int):
     else:
         pool.shutdown(wait=True)
 
+def _check_chips(starting_chips: int):
+    """Refuses stacks a game can't start with, which would leave nobody to place."""
+    if starting_chips < 1:
+        raise ValueError(f"starting_chips must be at least 1, got {starting_chips}.")
+
 def _check_workers(workers: int | None, seats: list[tuple[str, Builder]]):
     """With workers, checks every seat holds a builder, and that the builders can be sent to
     worker processes when there's more than one."""
@@ -172,6 +177,9 @@ class Simulation:
                  rng: random.Random | None = None, history: HandHistoryWriter | None = None,
                  workers: int | None = None, schedule: BlindSchedule | None = None):
         schedule = blind_schedule(small_blind, big_blind, schedule)
+        _check_chips(starting_chips)
+        if max_hands is not None and max_hands < 1:
+            raise ValueError(f"max_hands must be at least 1, got {max_hands}.")
         # Building one match up front checks the seats the same way every game will.
         Match(seats, starting_chips, schedule=schedule)
         _check_workers(workers, seats)
@@ -320,6 +328,7 @@ class CashSimulation:
         if len(schedule.levels) > 1:
             raise ValueError("Each hand of a CashSimulation is a match of its own, played at the "
                              "first level, so its schedule can only have one.")
+        _check_chips(starting_chips)
         # Checks the seats the same way every hand will.
         Match(seats, starting_chips, schedule=schedule)
         _check_workers(workers, seats)
