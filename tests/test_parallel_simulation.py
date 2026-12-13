@@ -128,13 +128,15 @@ def test_each_game_and_deal_depends_only_on_its_own_seed():
     # Why the worker count can't matter: playing one unit alone, from the seed the run drew
     # for it, gives what the whole run gave for it.
     seeds = [random.Random(6).getrandbits(64) for _ in range(5)]
-    whole = _play_deals(_Deals(HEADS_UP, 100, FIXED, True, 0, tuple(seeds), False))
-    alone = [_play_deals(_Deals(HEADS_UP, 100, FIXED, True, n, (seed,), False))[0]
-             for n, seed in enumerate(seeds)]
+    deal_seatings = (((0, 1), (1, 0)),) * len(seeds)
+    whole = _play_deals(_Deals(HEADS_UP, 100, FIXED, deal_seatings, tuple(seeds), False))
+    alone = [_play_deals(_Deals(HEADS_UP, 100, FIXED, (seatings,), (seed,), False))[0]
+             for seatings, seed in zip(deal_seatings, seeds)]
     assert whole == alone
-    games = _play_games(_Games(MIXED, 30, FIXED, 60, 0, tuple(seeds), False))
-    assert games == [_play_games(_Games(MIXED, 30, FIXED, 60, n, (seed,), False))[0]
-                     for n, seed in enumerate(seeds)]
+    seatings = ((0, 1, 2, 3), (1, 2, 3, 0), (3, 1, 0, 2), (2, 0, 3, 1), (0, 1, 2, 3))
+    games = _play_games(_Games(MIXED, 30, FIXED, 60, seatings, tuple(seeds), False))
+    assert games == [_play_games(_Games(MIXED, 30, FIXED, 60, (seating,), (seed,), False))[0]
+                     for seating, seed in zip(seatings, seeds)]
 
 
 def test_without_workers_nothing_changes_and_agents_still_work():

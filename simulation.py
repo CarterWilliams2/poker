@@ -40,6 +40,35 @@ def _check_chips(starting_chips: int):
     if starting_chips < 1:
         raise ValueError(f"starting_chips must be at least 1, got {starting_chips}.")
 
+# How the seats are ordered from one game or deal to the next. "rotate" keeps the seats in the
+# order given, moving everyone one seat round each time, so each player always has the same
+# neighbours. "mixed" shuffles the order for every round of len(seats) games or deals, then
+# rotates it through that round, so every player still sits in every seat equally often, and
+# over many rounds sits next to everyone, on either side, equally often too.
+SEATINGS = ("rotate", "mixed")
+
+def _check_seating(seating: str):
+    if seating not in SEATINGS:
+        raise ValueError(f"seating must be one of {', '.join(SEATINGS)}, got {seating!r}.")
+
+def _order_rng(seating: str, rng: random.Random):
+    """The random source for mixed seating, drawn from rng, or None for rotate, which draws
+    nothing so rng goes on exactly as it always has."""
+    return random.Random(rng.getrandbits(64)) if seating == "mixed" else None
+
+def _seatings(count: int, order_rng: random.Random | None) -> Iterator[tuple[int, ...]]:
+    """Every game's or hand's seating in turn, without end, as indexes into the seats in seat
+    order. They go in rounds of count, each round taking one order and rotating it a seat
+    further each time: the seats' own order without order_rng, as it always has been, or a
+    random one from it."""
+    while True:
+        order = list(range(count)) if order_rng is None else order_rng.sample(range(count), count)
+        for shift in range(count):
+            yield tuple(order[shift:] + order[:shift])
+
+def _seated(seats: list, seating: tuple[int, ...]):
+    return [seats[index] for index in seating]
+
 def _check_workers(workers: int | None, seats: list[tuple[str, Builder]]):
     """With workers, checks every seat holds a builder, and that the builders can be sent to
     worker processes when there's more than one."""
@@ -157,8 +186,17 @@ class Simulation:
     stopped by max_hands is won by the chip leader, or is a draw if the lead is tied. rng
     shuffles every deck; pass a seeded one for repeatable results.
 
+    seating is one of SEATINGS. With the default, "rotate", each agent always has the same
+    neighbours, so an agent sitting after a wild one gains or loses from that alone. "mixed"
+    changes the order every round of len(seats) games, which takes that out over many rounds.
+
+    With duplicate, each round rotates every agent through every seat using the same shuffle
+    seed for each game. Each seat gets the same opening cards. Later hands can differ as
+    players go out. The number of games must be a whole number of rounds.
+
     history, if given, saves every game to it: a match line, its hands, and a match_over line,
-    one game after another in the order they're played (see hand_history).
+    one game after another in the order they're played (see hand_history). With duplicate, the
+    match line's info is {"deal": n}, numbering the rounds, so a round's games can be matched up.
 
     workers plays games in that many processes. By default, None, the agents and the deck's
     random source carry on from one game to the next, as they always have. Given a number,
@@ -177,11 +215,13 @@ class Simulation:
                  starting_chips: int, small_blind: int | None = None,
                  big_blind: int | None = None, max_hands: int | None = None,
                  rng: random.Random | None = None, history: HandHistoryWriter | None = None,
-                 workers: int | None = None, schedule: BlindSchedule | None = None):
+                 workers: int | None = None, schedule: BlindSchedule | None = None,
+                 seating: str = "rotate", duplicate: bool = False):
         schedule = blind_schedule(small_blind, big_blind, schedule)
         _check_chips(starting_chips)
         if max_hands is not None and max_hands < 1:
             raise ValueError(f"max_hands must be at least 1, got {max_hands}.")
+        _check_seating(seating)
         # Building one match up front checks the seats the same way every game will.
         Match(seats, starting_chips, schedule=schedule)
         _check_workers(workers, seats)
@@ -192,18 +232,29 @@ class Simulation:
         self._max_hands = max_hands
         self._rng = rng or random.Random()
         self._history = history
+        self._seating = seating
+        self._duplicate = duplicate
 
     def run(self, games: int, on_game: Callable[[int, Match | None], None] | None = None):
+        count = len(self._seats)
+        if self._duplicate and games % count:
+            raise ValueError(f"With duplicate, games are played in rounds of {count}, one from "
+                             f"every seat, so {games} games won't do.")
         results = SimulationResults({name: AgentRecord() for name, _ in self._seats})
         if self._workers is not None:
             return self._run_independent(games, on_game, results)
+        seatings = _seatings(count, _order_rng(self._seating, self._rng))
         for number in range(games):
-            shift = number % len(self._seats)
-            seats = self._seats[shift:] + self._seats[:shift]
+            seats = _seated(self._seats, next(seatings))
+            if self._duplicate and number % count == 0:
+                # Every game of the round shuffles with the same seed, so starts with the same cards.
+                round_seed = self._rng.getrandbits(64)
+            deck = random.Random(round_seed) if self._duplicate else self._rng
             if self._history is not None:
                 self._history.start_match([name for name, _ in seats], self._starting_chips,
-                                          None, None, self._max_hands, schedule=self._schedule)
-            match = Match(seats, self._starting_chips, rng=self._rng, on_event=self._history,
+                                          None, None, self._max_hands,
+                                          info=self._info(number), schedule=self._schedule)
+            match = Match(seats, self._starting_chips, rng=deck, on_event=self._history,
                           schedule=self._schedule)
             standings = match.run(self._max_hands)
             _add_game(results, [(p.name, p.chips) for p in standings], match.hands_played)
@@ -211,20 +262,34 @@ class Simulation:
                 on_game(number + 1, match)
         return results
 
+    def _info(self, number: int):
+        """The match line's info for game number, counted from 0."""
+        return {"deal": number // len(self._seats) + 1} if self._duplicate else None
+
     def _run_independent(self, games: int, on_game: Callable[[int, None], None] | None,
                          results: SimulationResults):
-        seeds = _unit_seeds(self._rng, games)
-        jobs = [_Games(self._seats, self._starting_chips, self._schedule, self._max_hands,
-                       first, job_seeds, self._history is not None)
-                for first, job_seeds in _jobs(seeds, self._workers, GAMES_A_JOB)]
+        count = len(self._seats)
+        if self._duplicate:
+            # A round's games share its seed, so build the same agents and deal the same cards.
+            seeds = [seed for seed in _unit_seeds(self._rng, games // count)
+                     for _ in range(count)]
+        else:
+            seeds = _unit_seeds(self._rng, games)
+        seatings = _seatings(count, _order_rng(self._seating, self._rng))
+        # Made as they're sent, so the seatings are never all held at once.
+        jobs = (_Games(self._seats, self._starting_chips, self._schedule, self._max_hands,
+                       tuple(itertools.islice(seatings, len(job_seeds))), job_seeds,
+                       self._history is not None)
+                for _, job_seeds in _jobs(seeds, self._workers, GAMES_A_JOB))
         number = 0
         with worker_pool(self._workers) as pool:
             for played in _in_order(pool, self._workers, _play_games, jobs):
                 for names, standings, hands, events in played:
-                    number += 1
                     if self._history is not None:
                         self._history.start_match(names, self._starting_chips, None, None,
-                                                  self._max_hands, schedule=self._schedule)
+                                                  self._max_hands, info=self._info(number),
+                                                  schedule=self._schedule)
+                    number += 1
                     _replay(self._history, events)
                     _add_game(results, standings, hands)
                     if on_game:
@@ -253,12 +318,12 @@ def _add_game(results: SimulationResults, standings: list[tuple[str, int]], hand
 
 @dataclass(frozen=True)
 class _Games:
-    """A run of independent games for a worker, numbered from first, one seed each."""
+    """A run of independent games for a worker, one seating and one seed each."""
     seats: list[tuple[str, Builder]]
     starting_chips: int
     schedule: BlindSchedule
     max_hands: int | None
-    first: int
+    seatings: tuple[tuple[int, ...], ...]
     seeds: tuple[int, ...]
     record: bool
 
@@ -267,10 +332,9 @@ def _play_games(job: _Games):
     played, and events if they're being recorded. Workers run this, and so does Simulation
     itself with one worker, so both give the same."""
     played = []
-    for offset, seed in enumerate(job.seeds):
+    for seating, seed in zip(job.seatings, job.seeds):
         agents, deck = _built(job.seats, seed)
-        shift = (job.first + offset) % len(agents)
-        seats = agents[shift:] + agents[:shift]
+        seats = _seated(agents, seating)
         events = [] if job.record else None
         match = Match(seats, job.starting_chips, rng=deck,
                       on_event=events.append if job.record else None, schedule=job.schedule)
@@ -315,6 +379,12 @@ class CashSimulation:
     gets every seat's cards and position. Good and bad cards then cancel out, and what's left
     is mostly skill. Without it, each deal is played once and the seating rotates between deals.
 
+    seating is one of SEATINGS, as for Simulation. Replaying a deal from every seat keeps the
+    agents in the same order, so with the default, "rotate", each agent always has the same
+    neighbours, and one sitting after a wild agent gains or loses from that alone. "mixed" gives
+    every deal its own order, which takes that out over many deals; without duplicate it changes
+    the order every round of len(seats) deals instead.
+
     history, if given, saves every hand to it as a match of its own: a match line with info
     {"deal": n}, so the replays of one deal can be matched up, then a hand line and a busted
     line for anyone who lost their stack. There's no match_over line, since the match is only
@@ -334,12 +404,14 @@ class CashSimulation:
                  starting_chips: int, small_blind: int | None = None,
                  big_blind: int | None = None, duplicate: bool = True,
                  rng: random.Random | None = None, history: HandHistoryWriter | None = None,
-                 workers: int | None = None, schedule: BlindSchedule | None = None):
+                 workers: int | None = None, schedule: BlindSchedule | None = None,
+                 seating: str = "rotate"):
         schedule = blind_schedule(small_blind, big_blind, schedule)
         if len(schedule.levels) > 1:
             raise ValueError("Each hand of a CashSimulation is a match of its own, played at the "
                              "first level, so its schedule can only have one.")
         _check_chips(starting_chips)
+        _check_seating(seating)
         # Checks the seats the same way every hand will.
         Match(seats, starting_chips, schedule=schedule)
         _check_workers(workers, seats)
@@ -351,19 +423,29 @@ class CashSimulation:
         self._duplicate = duplicate
         self._rng = rng or random.Random()
         self._history = history
+        self._seating = seating
+
+    def _deal_seatings(self) -> Iterator[tuple[tuple[int, ...], ...]]:
+        """Each deal's seatings in turn, without end: one for every seat with duplicate,
+        otherwise one. Mixed seating draws its random source from rng now, not when the
+        first deal's seatings are taken."""
+        count = len(self._seats)
+        hands = count if self._duplicate else 1
+        seatings = _seatings(count, _order_rng(self._seating, self._rng))
+        return (tuple(itertools.islice(seatings, hands)) for _ in itertools.count())
 
     def run(self, deals: int, on_deal: Callable[[int], None] | None = None):
         results = CashResults({name: ChipRecord() for name, _ in self._seats})
         if self._workers is not None:
             return self._run_independent(deals, on_deal, results)
-        count = len(self._seats)
+        deal_seatings = self._deal_seatings()
         for number in range(deals):
-            # Every replay of a deal shuffles with the same seed, so gets the same cards.
+            # Every replay of a deal shuffles with the same seed, so starts with the same cards.
             seed = self._rng.getrandbits(64)
-            shifts = range(count) if self._duplicate else [number % count]
+            seatings = next(deal_seatings)
             won = {name: 0 for name, _ in self._seats}
-            for shift in shifts:
-                seats = self._seats[shift:] + self._seats[:shift]
+            for seating in seatings:
+                seats = _seated(self._seats, seating)
                 if self._history is not None:
                     self._history.start_match([name for name, _ in seats], self._starting_chips,
                                               None, None, max_hands=1, info={"deal": number + 1},
@@ -375,7 +457,7 @@ class CashSimulation:
                 for player in match.players:
                     won[player.name] += player.chips - self._starting_chips
             for name, chips in won.items():
-                results.records[name].deals.append(chips / self._big_blind / len(shifts))
+                results.records[name].deals.append(chips / self._big_blind / len(seatings))
             if on_deal:
                 on_deal(number + 1)
         return results
@@ -383,9 +465,12 @@ class CashSimulation:
     def _run_independent(self, deals: int, on_deal: Callable[[int], None] | None,
                          results: CashResults):
         seeds = _unit_seeds(self._rng, deals)
-        jobs = [_Deals(self._seats, self._starting_chips, self._schedule, self._duplicate,
-                       first, job_seeds, self._history is not None)
-                for first, job_seeds in _jobs(seeds, self._workers, DEALS_A_JOB)]
+        deal_seatings = self._deal_seatings()
+        # Made as they're sent, so the seatings are never all held at once.
+        jobs = (_Deals(self._seats, self._starting_chips, self._schedule,
+                       tuple(itertools.islice(deal_seatings, len(job_seeds))), job_seeds,
+                       self._history is not None)
+                for _, job_seeds in _jobs(seeds, self._workers, DEALS_A_JOB))
         number = 0
         with worker_pool(self._workers) as pool:
             for played in _in_order(pool, self._workers, _play_deals, jobs):
@@ -406,12 +491,11 @@ class CashSimulation:
 
 @dataclass(frozen=True)
 class _Deals:
-    """A run of independent deals for a worker, numbered from first, one seed each."""
+    """A run of independent deals for a worker, each with its hands' seatings and a seed."""
     seats: list[tuple[str, Builder]]
     starting_chips: int
     schedule: BlindSchedule
-    duplicate: bool
-    first: int
+    seatings: tuple[tuple[tuple[int, ...], ...], ...]
     seeds: tuple[int, ...]
     record: bool
 
@@ -419,17 +503,15 @@ def _play_deals(job: _Deals):
     """Plays a _Deals and returns each deal's chips won by name, and each of its hands' seating
     and events if they're being recorded. Workers run this, and so does CashSimulation itself
     with one worker, so both give the same."""
-    count = len(job.seats)
     played = []
-    for offset, seed in enumerate(job.seeds):
+    for seatings, seed in zip(job.seatings, job.seeds):
         agents, deck = _built(job.seats, seed)
-        # Every replay of a deal shuffles with the same seed, so gets the same cards.
+        # Every replay of a deal shuffles with the same seed, so starts with the same cards.
         deck_seed = deck.getrandbits(64)
-        shifts = range(count) if job.duplicate else [(job.first + offset) % count]
         won = {name: 0 for name, _ in job.seats}
         matches = []
-        for shift in shifts:
-            seats = agents[shift:] + agents[:shift]
+        for seating in seatings:
+            seats = _seated(agents, seating)
             events = [] if job.record else None
             match = Match(seats, job.starting_chips, rng=random.Random(deck_seed),
                           on_event=events.append if job.record else None,

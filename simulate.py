@@ -8,7 +8,7 @@ from blinds import BlindSchedule, parse_levels
 from hand_history import HandHistoryWriter
 from match import MIN_PLAYERS, MAX_PLAYERS
 from output_files import output_path_problem, replacing
-from simulation import CashSimulation, Simulation
+from simulation import SEATINGS, CashSimulation, Simulation
 
 def main():
     parser = argparse.ArgumentParser(
@@ -17,8 +17,18 @@ def main():
     parser.add_argument("-g", "--games", type=int, default=100, help="games to play (default 100)")
     parser.add_argument("--hands", type=int, default=None,
                         help="measure chips won over this many deals instead of counting wins")
-    parser.add_argument("--no-duplicate", action="store_true",
+    duplicates = parser.add_mutually_exclusive_group()
+    duplicates.add_argument("--no-duplicate", action="store_true",
                         help="with --hands, play each deal once instead of once from every seat")
+    duplicates.add_argument("--duplicate", action="store_true",
+                        help="without --hands, play games in rounds of one from every seat, each "
+                             "round starting every game with the same shuffle; --games must then be a "
+                             "multiple of the number of players")
+    parser.add_argument("--seating", choices=SEATINGS, default="rotate",
+                        help="rotate: keep the seats in order, moving everyone one seat round "
+                             "each game or deal, so each bot always has the same neighbours. "
+                             "mixed: shuffle the order each round to reduce the effect of fixed "
+                             "neighbours (default rotate)")
     parser.add_argument("-n", "--players", type=int, default=MAX_PLAYERS,
                         help=f"number of random bots, {MIN_PLAYERS} to {MAX_PLAYERS} "
                              f"(default {MAX_PLAYERS}); ignored with --agents")
@@ -60,6 +70,12 @@ def main():
         parser.error("--chips must be at least 1")
     if args.max_hands < 1:
         parser.error("--max-hands must be at least 1")
+    if args.duplicate and args.hands is not None:
+        parser.error("--duplicate is for games; --hands replays every deal from every seat "
+                     "already, unless --no-duplicate")
+    if args.duplicate and args.games % len(kinds):
+        parser.error(f"--duplicate plays games in rounds of {len(kinds)}, one from every seat, "
+                     f"so --games must be a multiple of {len(kinds)}")
     try:
         levels = parse_levels(args.levels, args.big_blind_ante)
         args.schedule = BlindSchedule(levels, args.hands_per_level if len(levels) > 1 else None)
@@ -98,7 +114,8 @@ def count_wins(seats, args, rng, history):
             print(f"  {number}/{args.games} games played", flush=True)
 
     simulation = Simulation(seats, args.chips, max_hands=args.max_hands, rng=rng,
-                            history=history, workers=args.workers, schedule=args.schedule)
+                            history=history, workers=args.workers, schedule=args.schedule,
+                            seating=args.seating, duplicate=args.duplicate)
     results = simulation.run(args.games, on_game)
 
     print(f"\n{results.games} games, {results.hands} hands, {results.draws} draws\n")
@@ -113,7 +130,8 @@ def measure_chips(seats, args, rng, history):
             print(f"  {number}/{args.hands} deals played", flush=True)
 
     simulation = CashSimulation(seats, args.chips, duplicate=not args.no_duplicate, rng=rng,
-                                history=history, workers=args.workers, schedule=args.schedule)
+                                history=history, workers=args.workers, schedule=args.schedule,
+                                seating=args.seating)
     results = simulation.run(args.hands, on_deal)
 
     print(f"\n{args.hands} deals, {results.hands} hands, stacks of {args.chips} reset every hand\n")
