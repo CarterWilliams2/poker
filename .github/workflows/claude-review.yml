@@ -1,24 +1,17 @@
 name: Claude PR review
 
-# Runs the pr-reviewer agent when a pull request is opened or marked ready for review, and
-# again whenever someone with write access comments "@claude review" on a pull request.
+# Independent Claude review is available on request for Codex-authored PRs.
 on:
-  pull_request:
-    types: [opened, reopened, ready_for_review]
   issue_comment:
     types: [created]
 
 jobs:
   review:
-    # Pull requests from forks don't get the repo's secrets, so they're only reviewed on request.
     if: |
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-       github.event.pull_request.head.repo.full_name == github.repository) ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
-       contains(github.event.comment.body, '@claude review'))
+      github.event.issue.pull_request && contains(github.event.comment.body, '@claude review')
     # One review per pull request at a time; a second request waits for the first to finish.
     concurrency:
-      group: claude-review-${{ github.event.pull_request.number || github.event.issue.number }}
+      group: claude-review-${{ github.event.issue.number }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -27,10 +20,9 @@ jobs:
       issues: write
       id-token: write
     env:
-      PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+      PR_NUMBER: ${{ github.event.issue.number }}
     steps:
       - name: Acknowledge the request
-        if: github.event_name == 'issue_comment'
         run: gh api "repos/${{ github.repository }}/issues/comments/${{ github.event.comment.id }}/reactions" -f content=eyes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -64,7 +56,7 @@ jobs:
               `gh pr comment ${{ env.PR_NUMBER }} --body-file -`.
               This posting request is the explicit permission the agent instructions require.
 
-            Request from the commenter: ${{ github.event.comment.body || 'none (automatic review of a new pull request)' }}
+            Request from the commenter: ${{ github.event.comment.body }}
           claude_args: |
             --add-dir pr-head
             --max-turns 40

@@ -28,3 +28,6 @@ jobs:
       # Fails if any test fails or coverage drops below 100% (see pyproject.toml).
       - name: Run tests
         run: pytest
+
+      - name: Check coordination across linked worktrees
+        run: python tools/test_team.py
