@@ -1,4 +1,5 @@
 import random
+import pytest
 from fuzz_agent import FuzzAgent
 from game import (Action, ActionTaken, BlindsPosted, Game, HandStarted, Payout, PotAwarded,
                   Street)
@@ -94,6 +95,26 @@ def test_illegal_actions_are_asked_again(scripted):
     assert (a.chips, b.chips, c.chips) == (125, 95, 80)
     assert len(game.community_cards) == 3
     assert get_action.remaining == []
+
+
+@pytest.mark.parametrize("move", [("call", 0), (Action.RAISE, 4.5), (Action.CALL, False),
+                                  (Action.CHECK, "0"), (None, 0)])
+def test_a_move_that_isnt_one_is_refused_rather_than_asked_again(scripted, move):
+    # A game driven directly, without a Match, would otherwise ask forever, or for a raise of
+    # 4.5, play fractions of a chip.
+    events = []
+    get_action = scripted([move, FOLD])
+    game = Game([Player(name, 100) for name in "ABC"], 5, 10, get_action,
+                on_event=events.append)
+    with pytest.raises(TypeError, match="A tried to"):
+        game.play_hand()
+    assert game.history == [] and get_action.remaining == [FOLD]
+    assert not any(isinstance(event, ActionTaken) for event in events)
+
+
+def test_a_fold_is_legal_whatever_the_amount_as_long_as_its_chips(scripted):
+    game, (a, b, c), get_action = make_game([100, 100, 100], [], scripted)
+    assert game.is_legal(a, Action.FOLD, 0) and game.is_legal(a, Action.FOLD, 7)
 
 
 def test_raise_reopens_action_and_sets_min_raise(scripted):
