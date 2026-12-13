@@ -11,6 +11,7 @@ import uvicorn
 from websockets.exceptions import ConnectionClosedOK
 from websockets.sync.client import connect
 from server.app import create_app
+from server.cards import card_text
 from server.engine import AGENTS, MAX_PLAYERS, Card, Match, best_five, evaluate, hand_name
 from server.watch import (MOST_CHIPS, MatchReporter, TableSettings, WatchSettings, parse,
                           play_match)
@@ -750,3 +751,38 @@ def test_matches_at_once_stay_separate(address):
         thread.join()
     assert results["first"] == results["again"] == watch(**settings, seed=1)
     assert results["other"] == watch(**settings, seed=2)
+
+
+class Learning:
+    """A bot that plays like agent and keeps what the engine tells it after each hand, the way a
+    bot that learns would."""
+
+    def __init__(self, agent):
+        self.agent = agent
+        self.results = []
+
+    def __call__(self, view):
+        return self.agent(view)
+
+    def hand_over(self, result):
+        self.results.append(result)
+
+
+def test_a_bot_that_learns_is_told_how_each_hand_it_played_went():
+    messages = []
+    learner = Learning(AGENTS["random"](random.Random(3)))
+    # The calling bot has no hand_over, and still plays.
+    seats = [("Learning 1", learner), ("Calling 2", AGENTS["calling"](random.Random(4))),
+             ("Random 3", AGENTS["random"](random.Random(5)))]
+    settings = TableSettings(type="start", chips=20)
+    MatchReporter(settings, seats, 1, random.Random(1),
+                  lambda text: messages.append(json.loads(text))).play()
+    # One result for each hand it was dealt into, until it ran out or the match ended.
+    dealt_in = [hand for hand in hands(messages)
+                if seat(hand[0]["table"], "Learning 1")["place"] is None]
+    assert len(dealt_in) > 1
+    assert len(learner.results) == len(dealt_in)
+    assert {result.name for result in learner.results} == {"Learning 1"}
+    # Each one says how that hand ended: the board it ended with.
+    assert [list(map(card_text, result.community_cards)) for result in learner.results] == [
+        hand[-1]["table"]["board"] for hand in dealt_in]

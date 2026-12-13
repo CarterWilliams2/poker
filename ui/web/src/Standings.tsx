@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { ordinal } from './log.ts'
 import { YOU, type Standing } from './protocol.ts'
 
@@ -9,12 +9,14 @@ type StandingsProps = {
   seed: number | null
   // Starts the same match again, with the seed given, or a new one from the server without one.
   onRematch: (seed?: number) => void
+  // Anything to show above the table of places.
+  children?: ReactNode
 }
 
 // Where everyone finished, over the middle of the table once the match is over, with buttons to
 // play it again. The order is the server's: players out in the same hand are in the order it gives
 // them, which this doesn't second-guess. You're taken to it when it comes up.
-export default function Standings({ standings, seed, onRematch }: StandingsProps) {
+export default function Standings({ standings, seed, onRematch, children }: StandingsProps) {
   const titleId = useId()
   const box = useRef<HTMLElement>(null)
 
@@ -23,6 +25,7 @@ export default function Standings({ standings, seed, onRematch }: StandingsProps
   return (
     <section className="standings" aria-labelledby={titleId} tabIndex={-1} ref={box}>
       <h2 id={titleId}>Standings</h2>
+      {children}
       <table>
         <thead>
           <tr>
@@ -35,13 +38,7 @@ export default function Standings({ standings, seed, onRematch }: StandingsProps
           {sharedPlaces(standings).map(({ name, chips, place, tied }) => (
             <tr key={name} className={name === YOU ? 'you' : undefined}>
               <td>
-                {tied && (
-                  <>
-                    <span className="visually-hidden">Tied for </span>
-                    <span aria-hidden="true">=</span>
-                  </>
-                )}
-                {ordinal(place)}
+                <Place place={place} tied={tied} />
               </td>
               <th scope="row">{name}</th>
               <td>{chips > 0 ? chips : 'Out'}</td>
@@ -72,4 +69,20 @@ export function sharedPlaces(standings: Standing[]) {
       tied: level.length > 1,
     }
   })
+}
+
+// A place, like 2nd, or =2nd for one shared with others, which a screen reader reads as "Tied for
+// 2nd".
+export function Place({ place, tied }: { place: number; tied: boolean }) {
+  return (
+    <>
+      {tied && (
+        <>
+          <span className="visually-hidden">Tied for </span>
+          <span aria-hidden="true">=</span>
+        </>
+      )}
+      {ordinal(place)}
+    </>
+  )
 }

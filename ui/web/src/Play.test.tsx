@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { pauseAfter } from './events.ts'
 import { FakeSocket, sockets, useFakeSockets } from './fakeSocket.ts'
 import { handResult } from './log.ts'
-import Play, { PlayGame, resultPause, yourNet } from './Play.tsx'
+import Play, { PlayGame, resultPause, wonBy, yourNet } from './Play.tsx'
 import type { ActionMessage, PlaySettings, TableMessage, YourTurnMessage } from './protocol.ts'
 import PLAYING from '../../fixtures/playing.json'
 
@@ -352,6 +352,56 @@ test('shows the standings over the table at the end of the game, and takes you t
     'You',
     'Calling 3',
   ])
+})
+
+test('the end of the game says your place, how many hands it lasted and the biggest pot', () => {
+  playing()
+  playToTheEnd()
+  const box = standings()!
+  // Each label with what it describes: every definition up to the next label.
+  const figures = within(box)
+    .getAllByRole('term')
+    .map((term) => {
+      const said = [term.textContent]
+      let next = term.nextElementSibling
+      for (; next?.tagName === 'DD'; next = next.nextElementSibling) said.push(next.textContent)
+      return said
+    })
+  expect(figures).toEqual([
+    ['Your place', '2nd'],
+    ['Hands played', '8'],
+    ['Biggest pot', '56', 'Hand 7, won by Random 2'],
+  ])
+  // They come before the places, so a screen reader reaches them first.
+  const first = within(box).getAllByRole('term')[0]
+  expect(first.compareDocumentPosition(within(box).getByRole('table'))).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  )
+})
+
+test('the biggest pot names up to two winners, and counts the rest', () => {
+  expect(wonBy(['You'])).toBe('You')
+  expect(wonBy(['Tuned 3', 'You'])).toBe('Tuned 3 and You')
+  expect(wonBy(['Random 2', 'Random 3', 'Calling 6'])).toBe('Random 2 and 2 others')
+})
+
+test('your place is shared when you finish level with others', () => {
+  playing()
+  for (const message of GAME.slice(0, -1)) sockets[0].receive(message)
+  sockets[0].receive({
+    ...GAME.at(-1)!,
+    standings: [
+      { name: 'You', chips: 30, place: 1 },
+      { name: 'Random 2', chips: 30, place: 2 },
+      { name: 'Calling 3', chips: 0, place: 3 },
+    ],
+  })
+  for (const message of GAME.slice(0, -1)) {
+    wait(pauseAfter(message))
+    if (nextHandButton()) click('Next hand')
+  }
+  const box = standings()!
+  expect(within(box).getAllByRole('definition')[0].textContent).toBe('Tied for =1st')
 })
 
 test('a rematch plays the game you chose again, with a new seed', async () => {

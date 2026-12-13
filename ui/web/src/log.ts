@@ -146,3 +146,28 @@ const SUFFIXES: Record<number, string> = { 1: 'st', 2: 'nd', 3: 'rd' }
 export function ordinal(place: number) {
   return `${place}${SUFFIXES[place] ?? 'th'}`
 }
+
+export type BiggestPot = { hand: number; amount: number; winners: string[] }
+
+// The hand whose pots added up to the most chips, and everyone who won any of them, in the order
+// they were paid. Chips that went back to the player who bet them weren't won, so they don't count.
+// When two hands are level, it's the first.
+export function biggestPot(messages: TableMessage[]): BiggestPot | null {
+  let biggest: BiggestPot | null = null
+  // Each hand's pots so far, by hand number.
+  const hands = new Map<number, BiggestPot>()
+  for (const message of messages) {
+    if (message.type !== 'pot') continue
+    const { hand } = message.table
+    if (!hands.has(hand)) hands.set(hand, { hand, amount: 0, winners: [] })
+    const current = hands.get(hand)!
+    current.amount += message.amount
+    for (const winner of message.winners) {
+      if (!current.winners.includes(winner)) current.winners.push(winner)
+    }
+    if (!biggest || current.amount > biggest.amount) {
+      biggest = { ...current, winners: [...current.winners] }
+    }
+  }
+  return biggest
+}

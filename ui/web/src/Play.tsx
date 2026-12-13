@@ -1,13 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { playGame } from './api.ts'
-import { bubblesAt, payoutAt, sweptBets } from './events.ts'
+import { bubblesAt, listOf, payoutAt, sweptBets } from './events.ts'
 import HandLog from './HandLog.tsx'
-import { handLog, handResult, ordinal, type HandResult } from './log.ts'
+import { biggestPot, handLog, handResult, ordinal, type HandResult } from './log.ts'
 import { PlaybackControls } from './Playback.tsx'
 import Moves from './Moves.tsx'
 import PlaySetup from './PlaySetup.tsx'
-import Standings from './Standings.tsx'
-import { YOU, type Move, type PlaySettings, type TableMessage } from './protocol.ts'
+import Standings, { Place, sharedPlaces } from './Standings.tsx'
+import { YOU, type Move, type PlaySettings, type Standing, type TableMessage } from './protocol.ts'
 import Table from './Table.tsx'
 import { useMatch } from './useMatch.tsx'
 
@@ -160,7 +160,13 @@ export function PlayGame({ settings, rematch = false, onRematch = () => {} }: Pl
                   standings={message.standings}
                   seed={messages[0].type === 'match_start' ? messages[0].seed : null}
                   onRematch={onRematch}
-                />
+                >
+                  <GameFigures
+                    standings={message.standings}
+                    hands={message.hands_played}
+                    messages={messages}
+                  />
+                </Standings>
               )}
             </Table>
             <div
@@ -216,6 +222,48 @@ function ResultOverlay({ id, result }: { id: string; result: HandResult }) {
       {result.you && <p className="net">{yourNet(result.you)}</p>}
     </section>
   )
+}
+
+type GameFiguresProps = {
+  standings: Standing[]
+  hands: number
+  messages: TableMessage[]
+}
+
+// How your game went, at the top of the standings: where you finished, how many hands it lasted,
+// and the biggest pot, from biggestPot.
+function GameFigures({ standings, hands, messages }: GameFiguresProps) {
+  const you = sharedPlaces(standings).find((standing) => standing.name === YOU)!
+  const biggest = biggestPot(messages)
+  return (
+    <dl className="game-figures">
+      <div>
+        <dt>Your place</dt>
+        <dd>
+          <Place place={you.place} tied={you.tied} />
+        </dd>
+      </div>
+      <div>
+        <dt>Hands played</dt>
+        <dd>{hands}</dd>
+      </div>
+      {biggest && (
+        <div>
+          <dt>Biggest pot</dt>
+          <dd>{biggest.amount}</dd>
+          <dd className="pot-detail">
+            Hand {biggest.hand}, won by {wonBy(biggest.winners)}
+          </dd>
+        </div>
+      )}
+    </dl>
+  )
+}
+
+// Who won the biggest pot, keeping to two names so a pot split many ways doesn't make the standings
+// taller: "Tuned 3 and You", or "Random 2 and 5 others".
+export function wonBy(winners: string[]) {
+  return winners.length > 2 ? `${winners[0]} and ${winners.length - 1} others` : listOf(winners)
 }
 
 // "Hand 3 over. Tuned 2 wins 6 with a Pair. Down 2 this hand: you have 98 chips. Next hand is
