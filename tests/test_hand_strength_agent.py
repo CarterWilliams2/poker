@@ -343,6 +343,9 @@ def test_the_call_price_is_the_share_of_what_calling_can_win_that_it_costs():
     # A view built without winnable falls back on the whole pot after calling.
     without = dataclasses.replace(view, winnable=None, to_call_matched=None)
     assert call_price(without) == 90 / (520 + 90)
+    # As does a view missing either one, such as one built by hand with only winnable.
+    for missing in ("winnable", "to_call_matched"):
+        assert call_price(dataclasses.replace(view, **{missing: None})) == 90 / (520 + 90)
     # Only the part of a call someone can match is at risk: against a big blind all in for
     # 7, calling 5 more risks 2 to win 14.
     assert call_price(view_at([100, 7], [LOOK])) == 2 / 14
