@@ -17,7 +17,7 @@ from server.app import NOT_TEXT, create_app, pass_moves
 from server.engine import AGENTS, Action, Match
 from server.human import OPPONENTS, YOU, HumanAgent, PlayerLeft, PlayGame, PlaySettings
 from server.watch import parse
-from test_watch import PATIENCE, chips_on_table, pots_paid, receive, seat, serving
+from test_watch import PATIENCE, Learning, chips_on_table, pots_paid, receive, seat, serving
 
 CARD = re.compile(r"(10|[2-9JQKA])[HDCS]")
 
@@ -789,3 +789,19 @@ def test_a_crash_reading_moves_is_reported_and_ends_the_game(caplog, monkeypatch
     # Once, as the server's own error, and not lost in a task nobody looked at.
     assert logged == ["Exception in ASGI application\n"]
     assert "crashed reading a move" in caplog.text
+
+
+def test_a_bot_that_learns_is_told_how_each_hand_it_played_went_in_a_game(monkeypatch):
+    learners = []
+
+    def learning(rng):
+        learners.append(Learning(AGENTS["random"](rng)))
+        return learners[-1]
+    monkeypatch.setitem(AGENTS, "learning", learning)
+    messages = play(opponents=["learning", "calling"], chips=20, seed=5)
+    [learner] = learners
+    dealt_in = [message for message in messages if message["type"] == "hand_start"
+                and seat(message["table"], "Learning 2")["place"] is None]
+    assert len(dealt_in) > 1
+    assert len(learner.results) == len(dealt_in)
+    assert {result.name for result in learner.results} == {"Learning 2"}

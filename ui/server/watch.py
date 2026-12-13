@@ -77,6 +77,21 @@ def bot_seats(bots: list[str], rng: random.Random, numbers: list[int] | None = N
 def card_texts(cards):
     return [card_text(card) for card in cards]
 
+class LookingFirst:
+    """Plays agent's moves, calling look before each one. The engine tells an agent how each hand
+    went only if it has a hand_over method, so this has one exactly when agent does, and passes
+    it straight on. A bot that learns from its hands plays the same here as in simulate.py."""
+
+    def __init__(self, agent, look: Callable[[], None]):
+        self._agent = agent
+        self._look = look
+        if hasattr(agent, "hand_over"):
+            self.hand_over = agent.hand_over
+
+    def __call__(self, view):
+        self._look()
+        return self._agent(view)
+
 class MatchReporter:
     """Plays a match between bots and reports it to send, one JSON message per thing that happens.
 
@@ -127,10 +142,7 @@ class MatchReporter:
             self._pots.append(event)
 
     def _looking_first(self, agent):
-        def decide(view):
-            self._look()
-            return agent(view)
-        return decide
+        return LookingFirst(agent, self._look)
 
     def play(self):
         self._report("match_start", seed=self._seed)

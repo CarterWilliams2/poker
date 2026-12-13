@@ -9,7 +9,7 @@ The browser UI for the poker engine. This folder and `.github/workflows/ui.yml` 
 - `server/` is the server, a FastAPI app.
   - `engine.py` is the only module that imports engine code. The rest of the UI gets engine classes from it.
   - `app.py` holds the endpoints, and serves the built web app at `/`.
-  - `watch.py` plays a match between bots and reports it as messages. `/ws/watch` runs that on its own thread and sends what it reports. Its `MatchReporter` also reports a game from one player's seat, with everyone else's cards face down.
+  - `watch.py` plays a match between bots and reports it as messages. `/ws/watch` runs that on its own thread and sends what it reports. Its `MatchReporter` also reports a game from one player's seat, with everyone else's cards face down. It wraps each bot to look at the game before every move, and passes on the engine's `hand_over` to any bot that has one.
   - `human.py` seats you with bots: `HumanAgent` plays your seat by waiting for the browser's moves, and `PlayGame` reports the game as you see it. `/ws/play` runs that on its own thread, and hands it each move from the browser.
   - `fixtures.py` records the sample matches in `fixtures/`, and a game played by a script from your seat.
 - `checks/` has checks CI runs on the repo itself. `team_boundary.py` fails a pull request that changes both UI and engine files.
