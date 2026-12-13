@@ -122,7 +122,9 @@ def _replay(history: HandHistoryWriter | None, events: list | None):
 class AgentRecord:
     """How one agent did across every game it played."""
     wins: int = 0
-    places: list[int] = field(default_factory=list)
+    # Each game's place, from 1. Players still in and tied on chips share the places they
+    # cover, so a place can be a half, such as 1.5 for two tied for first.
+    places: list[float] = field(default_factory=list)
 
     @property
     def games(self):
@@ -230,11 +232,20 @@ class Simulation:
         return results
 
 def _add_game(results: SimulationResults, standings: list[tuple[str, int]], hands: int):
-    """Counts one game, from its standings as (name, chips) pairs, first to last."""
+    """Counts one game, from its standings as (name, chips) pairs, first to last. Players
+    still in with the same chips, as when max_hands stops a game, share the places they
+    cover, so two tied for first each get 1.5."""
     results.games += 1
     results.hands += hands
-    for place, (name, _) in enumerate(standings, start=1):
-        results.records[name].places.append(place)
+    place = 1
+    for chips, tied in itertools.groupby(standings, key=lambda standing: standing[1]):
+        tied = list(tied)
+        # Busted players are placed by when and with what they went out, not their 0 chips.
+        shares = len(tied) > 1 and chips > 0
+        for offset, (name, _) in enumerate(tied):
+            results.records[name].places.append(place + (len(tied) - 1) / 2 if shares
+                                                else place + offset)
+        place += len(tied)
     if len(standings) > 1 and standings[0][1] == standings[1][1]:
         results.draws += 1
     else:
