@@ -2,6 +2,46 @@
 
 A Texas Hold'em engine in Python, with bots, simulations and a tuner, and a UI being built on top of it.
 
+## Start here, including after a usage reset
+
+1. Check `git status -sb`, `git worktree list`, `python3 tools/team.py status` and the open PRs.
+   If installed, read the current queue in `~/.claude/poker/flow/README.md` and the relevant handoff. Verify the branch, dirty files and PR head.
+   Older session plans may describe merged work. Preserve uncommitted changes and running jobs.
+2. Claude coordinates, implements the UI and develops the solver and strategy. Codex handles
+   general engine work, simulations, profiling and benchmark analysis. Solver changes are
+   engine-side for the file rules below. Agree on one writer for shared files before editing.
+3. Allow at most two active implementers **across both tools**. Leave a slot for Codex when
+   engine work is active. Reuse a worktree only after the previous writer has stopped. Never
+   resume a whole agent roster. Give each new task a fresh context and a brief handoff.
+4. Default to Medium. Use High for difficult rules, solver math or independent review, Low
+   for mechanical work and Extra High for a specific hard question. Use local profiles if
+   available. Keep full test runs, save long logs and report failures and totals. For long
+   experiments request completion notifications instead of repeatedly checking progress.
+
+### Writer and review queue
+
+From a feature worktree on this machine, use the following commands with the actual worker
+ID and PR details. Linked worktrees share one queue through Git's common directory. Older
+branches can run the script by absolute path from an updated checkout.
+
+- Before editing, run `python3 tools/team.py claim WORKER`. Stop if the claim fails.
+- On pause, record the branch, commit, dirty files, tests, open risks and next command.
+  Run `python3 tools/team.py release WORKER` when the writer has stopped.
+- From a clean branch ready for review, run `python3 tools/team.py request WORKER "PR number, base SHA, checks and risks"`.
+  This releases the slot. Send the request to the other tool when authorized. The queue
+  does not wake another session or post to GitHub.
+- Codex reviews Claude changes. For Codex changes use an independent Claude reviewer.
+  Avoid duplicate reviews. Review the exact diff and callers. Record the result in that
+  feature worktree with `python3 tools/team.py pass REVIEWER "checks and evidence"` or
+  `python3 tools/team.py revise REVIEWER "findings"`. Claiming again clears the old result.
+- Before merging, verify the reviewed SHA still matches the PR head, the base is compatible,
+  CI passes and the user has authorized the merge. Recheck changed commits. A queued request
+  or a green CI run alone is not approval. Leave the PR pending if the reviewer is unavailable.
+
+When the local usage tracker is installed, register the task and worker ID when assigning
+work, checkpoint at PR creation, and finish with the review and test results. Change the
+assignment before reusing an agent on a different task. Keep local logs out of Git.
+
 ## Two teams
 
 The repo is split between two teams that work in parallel, often in separate Claude sessions. Every change belongs to exactly one of them.
@@ -28,10 +68,10 @@ UI work follows the rules in `ui/CLAUDE.md` as well as these, once that file exi
 
 ## Working in parallel
 
-- Give each session its own git worktree and branch, made from `main`, inside this repo's `.claude/worktrees/` folder, e.g. `git worktree add .claude/worktrees/<task> -b <task> origin/main`. Sessions sharing one folder switch branches under each other.
+- Give each Claude implementation session its own git worktree and branch, made from `main`, inside this repo's `.claude/worktrees/` folder, e.g. `git worktree add .claude/worktrees/<task> -b <task> origin/main`. Codex uses its managed worktree directory. Each writer stays in its own checkout.
 - Run the `git worktree add` and `git worktree remove` commands from the root of the main checkout, never from inside another worktree. From inside a worktree they nest the new one inside it, and removing the outer worktree later deletes the inner one with it.
 - Never put worktrees next to the repo (`../poker-<task>`); they fill up the parent folder. `.gitignore` leaves `.claude/worktrees/` out, and the engine's `testpaths` and coverage don't look inside it.
-- Remove a worktree with `git worktree remove .claude/worktrees/<task>` once its PR merges.
+- Remove a clean, released Claude worktree with `git worktree remove .claude/worktrees/<task>` once its PR merges.
 - Keep the main checkout on an up-to-date `main` with no local edits, and `git pull` there after each merge. Sessions in `.claude/worktrees/` also load the main checkout's `CLAUDE.md`, so a stale copy there gives them out-of-date rules.
 - Check `git status` and the current branch before committing; another session may have changed them.
 
