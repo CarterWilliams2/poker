@@ -24,6 +24,10 @@ def json_path_problem(path: str):
         return f"{path} is a folder"
     if not os.path.isdir(folder):
         return f"there's no folder {folder}"
+    # realpath follows every link it can, so one is only left over if it's part of a loop.
+    # exists is False for that, the same as for a file that's not there yet.
+    if os.path.islink(target):
+        return f"{path} leads round a loop of links, not to a file"
     if os.path.exists(target):
         if not os.path.isfile(target):
             return f"{path} is not a regular file"

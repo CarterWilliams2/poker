@@ -59,6 +59,45 @@ def test_everything_written_is_on_disk_before_the_file_takes_its_place(tmp_path,
     assert sizes == [len("the new run\n")]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows needs special permission to make links")
+@pytest.mark.parametrize("links", [
+    {"out": "out"},
+    {"out": "there", "there": "out"},
+    {"out": "loop", "loop": "loop"},
+], ids=["to itself", "round two links", "into another link's loop"])
+def test_a_loop_of_links_is_refused_before_the_run(tmp_path, links):
+    # Nothing can be written through one, which would otherwise come out only once the run
+    # was over.
+    for name, leads_to in links.items():
+        (tmp_path / name).symlink_to(tmp_path / leads_to)
+    assert output_path_problem(str(tmp_path / "out")) == \
+        f"{tmp_path / 'out'} leads round a loop of links, not to a file"
+    with pytest.raises(OSError):
+        with replacing(str(tmp_path / "out")) as file:
+            file.write("the new run")
+    assert {path.name: os.readlink(path) for path in tmp_path.iterdir()} == \
+        {name: str(tmp_path / leads_to) for name, leads_to in links.items()}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows needs special permission to make links")
+@pytest.mark.parametrize("there_already", [False, True])
+@pytest.mark.parametrize("relative", [False, True])
+def test_links_that_lead_to_a_file_are_written_through(tmp_path, there_already, relative):
+    # One link to another to the file, which needn't be there yet.
+    beside = (lambda name: name) if relative else (lambda name: tmp_path / name)
+    (tmp_path / "out").symlink_to(beside("between"))
+    (tmp_path / "between").symlink_to(beside("file"))
+    if there_already:
+        (tmp_path / "file").write_text("the old run")
+    for name in ["out", "between"]:
+        assert output_path_problem(str(tmp_path / name)) is None
+    with replacing(str(tmp_path / "out")) as file:
+        file.write("the new run")
+    assert (tmp_path / "out").is_symlink() and (tmp_path / "between").is_symlink()
+    assert not (tmp_path / "file").is_symlink()
+    assert (tmp_path / "file").read_text() == "the new run"
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
 @pytest.mark.parametrize("through_link", [False, True])
 def test_an_output_cannot_replace_a_pipe(tmp_path, through_link):
