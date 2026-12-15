@@ -102,6 +102,7 @@ import json
 from typing import IO, Callable, Iterable, Iterator
 from blinds import BlindLevel, BlindSchedule, blind_schedule
 from card import Card
+from hand_evaluator import CODE_SUITS, VALUE_RANKS
 from game import (Action, ActionTaken, BlindsPosted, HandStarted, PostedAnte, PotAwarded,
                   SeatStart, Showdown, ShownHand, Street, StreetDealt)
 from match import MatchEvent, MatchOver, PlayerBusted, Standing
@@ -121,6 +122,8 @@ def card_text(card: Card):
 
 def parse_card(text: str):
     """The Card a string like "10H" stands for."""
+    if not isinstance(text, str) or text[:-1] not in VALUE_RANKS or text[-1] not in CODE_SUITS:
+        raise ValueError(f"Invalid card: {text!r}")
     return Card(text[:-1], text[-1])
 
 
@@ -290,7 +293,10 @@ def read_records(lines: Iterable[str]) -> Iterator[dict]:
     for number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
-        record = json.loads(line)
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError) as error:
+            raise ValueError(f"Line {number} cannot be read as JSON: {error}") from error
         if not isinstance(record, dict):
             raise ValueError(f"Line {number} isn't a JSON object.")
         version = record.get("format")
@@ -303,16 +309,18 @@ def read_records(lines: Iterable[str]) -> Iterator[dict]:
 
 def record_events(record: dict) -> list[MatchEvent]:
     """The events a record was written from, in the order they happened. Cards come back as
-    new Card objects equal by rank and suit to the originals. A match
-    line has no event of its own, so gives an empty list."""
+    new Card objects equal by rank and suit to the originals. A match line has no event
+    of its own. Reject records whose cards or actions would be lost or reordered."""
     kind = record["type"]
     if kind == "busted":
         return [PlayerBusted(record["name"], record["place"])]
     if kind == "match_over":
         return [MatchOver(record["hands_played"],
                           tuple(Standing(s["name"], s["chips"]) for s in record["standings"]))]
-    if kind != "hand":
+    if kind == "match":
         return []
+    if kind != "hand":
+        raise ValueError(f"Unknown history record type: {kind!r}")
     blinds = record["blinds"]
     # Format 1 has no levels or antes: every hand is at level 1 with no ante.
     stakes = BlindLevel(record["small_blind"], record["big_blind"], record.get("ante", 0),
@@ -328,13 +336,23 @@ def record_events(record: dict) -> list[MatchEvent]:
                      tuple(PostedAnte(a["name"], a["amount"]) for a in record.get("antes", [])))]
     board = record["board"]
     streets = [(Street.PREFLOP, 0)] + [(s, size) for s, size in _BOARD_SIZES if len(board) >= size]
+    if len(board) != streets[-1][1]:
+        raise ValueError(f"Invalid board size: {len(board)}")
+    actions = record["actions"]
+    index = 0
     dealt = 0
     for street, size in streets:
         if size:
             events.append(StreetDealt(street, _cards(board[dealt:size]), _cards(board[:size])))
             dealt = size
-        events.extend(ActionTaken(a["name"], street, Action(a["action"]), a["amount"])
-                      for a in record["actions"] if a["street"] == street.value)
+        while index < len(actions) and actions[index]["street"] == street.value:
+            action = actions[index]
+            events.append(ActionTaken(action["name"], street, Action(action["action"]),
+                                      action["amount"]))
+            index += 1
+    if index < len(actions):
+        raise ValueError(f"Action {index + 1} has an invalid or out-of-order street: "
+                         f"{actions[index]['street']!r}")
     if record["showdown"] is not None:
         events.append(Showdown(tuple(ShownHand(h["name"], _cards(h["cards"]))
                                      for h in record["showdown"])))
