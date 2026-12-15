@@ -24,7 +24,7 @@ import random
 from dataclasses import dataclass, field
 from typing import Callable
 from agents import AGENTS, BOTS
-from simulation import Builder, CashSimulation
+from simulation import Builder, CashSimulation, ChipRecord
 # Kept here too, where benchmark.py and older code import it from.
 from output_files import json_path_problem  # noqa: F401
 
@@ -86,6 +86,9 @@ class BenchmarkResult:
     bot: str
     results: tuple[MatchupResult, ...]
     suite_version: int | None = None
+    # When set, every score (including opponents) is the difference between the two
+    # runs, candidate minus baseline, and margins measure the paired differences.
+    baseline: str | None = None
 
     @property
     def score(self):
@@ -101,6 +104,8 @@ class BenchmarkResult:
         """The result as JSON, the same bytes for the same bot and suite whatever the number
         of workers, so files from different commits can be compared directly."""
         return json.dumps({
+            **({"baseline": self.baseline, "metric": "paired_difference_bb_per_100"}
+               if self.baseline is not None else {}),
             "suite": self.suite_version, "bot": self.bot, "score": self.score,
             "margin": self.margin,
             "stakes": {"starting_chips": STARTING_CHIPS, "small_blind": SMALL_BLIND,
@@ -116,7 +121,10 @@ class BenchmarkResult:
         """A short table of the matchups and the overall score, for people."""
         width = max(len("Overall score"), *(len(r.matchup.name) for r in self.results))
         suite = f"suite {self.suite_version}" if self.suite_version else "custom suite"
-        lines = [f"Benchmark {suite}: {self.bot}", "",
+        label = self.bot
+        if self.baseline is not None:
+            label += f" minus {self.baseline} (paired differences)"
+        lines = [f"Benchmark {suite}: {label}", "",
                  f"{'Matchup':<{width}}  {'Deals':>6}  {'Hands':>7}  {'bb/100':>8}  "
                  f"{'95% interval':>18}"]
         for r in self.results:
@@ -132,27 +140,46 @@ def _interval(centre: float, margin: float):
 
 
 def run_benchmark(bot: Builder, name: str, workers: int = 1, suite: tuple[Matchup, ...] = SUITE,
-                  on_matchup: Callable[[MatchupResult], None] | None = None):
+                  on_matchup: Callable[[MatchupResult], None] | None = None, *,
+                  baseline: str | None = None):
     """Scores bot, a function building it from its own random source like the ones in
     agents.AGENTS, over every matchup in suite, and returns a BenchmarkResult named name.
 
     workers plays each matchup's deals in that many processes, which gives exactly the same
     result as one. With more than one, bot must be picklable: a function defined at the top of
     a module, a class or functools.partial of one, not a lambda. on_matchup is called with each
-    matchup's result as it finishes, in suite order."""
+    matchup's result as it finishes, in suite order.
+
+    With a registered baseline, replay every matchup replacing only the bot. Pair by deal
+    before estimating uncertainty, since both runs use the same cards and opponent seeds.
+    Hands counts the hands per bot, so a comparison plays twice that many in total."""
     _check_suite(suite)
+    if baseline is not None and baseline not in AGENTS:
+        raise ValueError(f"Unknown baseline bot: {baseline}")
     results = []
     for matchup in suite:
-        seats = [(BOT_SEAT, bot)] + [(opponent, AGENTS[opponent]) for opponent in matchup.opponents]
-        played = CashSimulation(seats, STARTING_CHIPS, SMALL_BLIND, BIG_BLIND,
-                                rng=random.Random(matchup.seed), workers=workers).run(matchup.deals)
-        record = played.records[BOT_SEAT]
-        others = {opponent: played.records[opponent].bb_per_100 for opponent in matchup.opponents}
+        played = _play(bot, matchup, workers)
+        records = played.records
+        if baseline is not None:
+            reference = _play(AGENTS[baseline], matchup, workers)
+            records = {}
+            for seat, candidate in played.records.items():
+                pairs = zip(candidate.deals, reference.records[seat].deals, strict=True)
+                records[seat] = ChipRecord([a - b for a, b in pairs])
+        record = records[BOT_SEAT]
+        others = {opponent: records[opponent].bb_per_100 for opponent in matchup.opponents}
         result = MatchupResult(matchup, played.hands, record.bb_per_100, record.margin, others)
         results.append(result)
         if on_matchup:
             on_matchup(result)
-    return BenchmarkResult(name, tuple(results), SUITE_VERSION if suite == SUITE else None)
+    version = SUITE_VERSION if suite == SUITE else None
+    return BenchmarkResult(name, tuple(results), version, baseline)
+
+
+def _play(bot, matchup, workers):
+    seats = [(BOT_SEAT, bot)] + [(name, AGENTS[name]) for name in matchup.opponents]
+    return CashSimulation(seats, STARTING_CHIPS, SMALL_BLIND, BIG_BLIND,
+                          rng=random.Random(matchup.seed), workers=workers).run(matchup.deals)
 
 
 def _check_suite(suite: tuple[Matchup, ...]):
