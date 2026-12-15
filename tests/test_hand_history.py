@@ -506,3 +506,43 @@ def test_a_cash_simulation_saves_each_hand_as_a_match_of_its_own(duplicate):
             total = sum(stacks_after(hand)[name] - 50 for hand in deal_hands)
             won[name].append(total / 2 / replays)
     assert won == {name: record.deals for name, record in results.records.items()}
+
+
+def test_malformed_json_reports_the_physical_history_line():
+    records = read_records(['{"format":1,"type":"match"}', " ", '{"format":1,'])
+    assert next(records)["type"] == "match"
+    with pytest.raises(ValueError, match="Line 3") as error:
+        next(records)
+    assert isinstance(error.value.__cause__, json.JSONDecodeError)
+
+
+@pytest.mark.parametrize("text", ["", "A", "1S", "10X", "ASD", None])
+def test_invalid_card_text_is_refused(text):
+    with pytest.raises(ValueError, match="Invalid card"):
+        parse_card(text)
+
+
+def test_replay_refuses_to_drop_unknown_records():
+    with pytest.raises(ValueError, match="record type"):
+        record_events({"type": "typo", "format": 1})
+
+
+@pytest.mark.parametrize("size", [1, 2, 6])
+def test_replay_refuses_partial_or_extra_streets(size):
+    text, _, _ = record_match(2, 1, max_hands=1)
+    hand = hands(read_records(text.splitlines()))[0]
+    hand["board"] = FULL_DECK[:size]
+    with pytest.raises(ValueError, match="board"):
+        record_events(hand)
+
+
+@pytest.mark.parametrize("board, streets", [
+    ([], ["flop"]), ([], ["preflpo"]), (["AS", "2C", "8D"], ["flop", "preflop"]),
+])
+def test_replay_cannot_drop_or_reorder_actions(board, streets):
+    text, _, _ = record_match(2, 1, max_hands=1)
+    hand = hands(read_records(text.splitlines()))[0]
+    hand["board"] = board
+    hand["actions"] = [dict(hand["actions"][0], street=street) for street in streets]
+    with pytest.raises(ValueError, match="street"):
+        record_events(hand)
