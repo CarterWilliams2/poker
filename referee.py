@@ -632,11 +632,16 @@ class Referee:
             return
         lines, self._history.lines = self._history.lines, []
         try:
-            records = list(read_records(lines))
-        except ValueError as error:
-            self._fail(f"the hand history doesn't read back: {error}")
+            rebuilt = self._replay_history(lines)
+        except (ValueError, KeyError, TypeError) as error:
+            self._fail(f"the hand history doesn't read back: {type(error).__name__}: {error}")
+        self._check(plain(rebuilt) == plain(events),
+                    "the hand history reads back as different events from the ones played")
+
+    def _replay_history(self, lines: list[str]) -> list[MatchEvent]:
+        """Check the written fields and reconstruct the events in the same error context."""
         rebuilt = []
-        for line, record in zip(lines, records):
+        for line, record in zip(lines, read_records(lines), strict=True):
             self._check(json.dumps(record, separators=(",", ":")) + "\n" == line,
                         "a hand history line doesn't read back to the same text")
             self._check(record["match"] == self._match,
@@ -659,8 +664,7 @@ class Referee:
                             (self._stakes.small_blind, self._stakes.big_blind),
                             "the hand history has the wrong blinds")
             rebuilt += record_events(record)
-        self._check(plain(rebuilt) == plain(events),
-                    "the hand history reads back as different events from the ones played")
+        return rebuilt
 
     # Checking what the engine shows
 

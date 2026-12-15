@@ -1,4 +1,5 @@
 import dataclasses
+import json
 import random
 import pytest
 from agents import AGENTS
@@ -761,6 +762,8 @@ LINES = [
      edited('"starting_chips":30', '"starting_chips":31'), "match line isn't the match played"),
     ("a hand line with the wrong blinds", first_line('"type":"hand"'),
      edited('"big_blind":5', '"big_blind":6'), "wrong blinds"),
+    ("a stray blank line after a hand", first_line('"type":"hand"'),
+     lambda referee, item: [("line", item), ("line", "\n")], "doesn't read back"),
     ("a line that isn't JSON", first_line('"type":"hand"'),
      lambda referee, item: [("line", "not json\n")], "doesn't read back"),
     ("a line in an unknown format", first_line('"type":"hand"'),
@@ -773,6 +776,24 @@ LINES = [
 def test_a_history_that_doesnt_read_back_is_caught(index, change, message):
     with pytest.raises(RuleBroken, match=message):
         feed(TAPE, index, change)
+
+
+@pytest.mark.parametrize("tape", [TAPE, EACH_ANTE_TAPE], ids=["fixed", "antes"])
+@pytest.mark.parametrize("change, reason", [
+    (lambda hand: hand.update(board=["1H", "2C", "3D"]), "Invalid card"),
+    (lambda hand: hand.pop("actions"), "actions"),
+    (lambda hand: hand.pop("big_blind"), "big_blind"),
+    (lambda hand: hand.update(board=None), "TypeError"),
+])
+def test_replay_errors_identify_the_match_and_hand(tape, change, reason):
+    def corrupt(referee, line):
+        hand = json.loads(line)
+        change(hand)
+        return [("line", json.dumps(hand, separators=(",", ":")) + "\n")]
+
+    index = first_line('"match":2,"hand":2,', tape)
+    with pytest.raises(RuleBroken, match=f"Match 2, hand 2: .*{reason}"):
+        feed(tape, index, corrupt)
 
 
 ANTE_LINES = [
