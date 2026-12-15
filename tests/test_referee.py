@@ -784,6 +784,7 @@ def test_a_history_that_doesnt_read_back_is_caught(index, change, message):
     (lambda hand: hand.pop("actions"), "actions"),
     (lambda hand: hand.pop("big_blind"), "big_blind"),
     (lambda hand: hand.update(board=None), "TypeError"),
+    (lambda hand: hand["actions"][0].update(amount=0.5), "TypeError"),
 ])
 def test_replay_errors_identify_the_match_and_hand(tape, change, reason):
     def corrupt(referee, line):

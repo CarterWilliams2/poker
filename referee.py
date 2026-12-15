@@ -34,8 +34,7 @@ class RuleBroken(Exception):
 
 
 def plain(value):
-    """An event with its cards written like "AS", so events can be compared, since Cards only
-    equal themselves."""
+    """An event in tuple form, with its cards written like "AS"."""
     if isinstance(value, (str, int, Enum)) or value is None:
         return value
     if isinstance(value, Card):
@@ -632,10 +631,10 @@ class Referee:
             return
         lines, self._history.lines = self._history.lines, []
         try:
-            rebuilt = self._replay_history(lines)
-        except (ValueError, KeyError, TypeError) as error:
+            rebuilt = plain(self._replay_history(lines))
+        except (ValueError, KeyError, TypeError, RecursionError) as error:
             self._fail(f"the hand history doesn't read back: {type(error).__name__}: {error}")
-        self._check(plain(rebuilt) == plain(events),
+        self._check(rebuilt == plain(events),
                     "the hand history reads back as different events from the ones played")
 
     def _replay_history(self, lines: list[str]) -> list[MatchEvent]:
