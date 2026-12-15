@@ -25,6 +25,8 @@ def json_path_problem(path: str):
     if not os.path.isdir(folder):
         return f"there's no folder {folder}"
     if os.path.exists(target):
+        if not os.path.isfile(target):
+            return f"{path} is not a regular file"
         # Writing over a file only needs write permission on the file, whatever its folder's.
         return None if os.access(path, os.W_OK) else f"{path} can't be written to"
     # Making a file needs write permission on its folder, and search (execute) permission too.
@@ -64,7 +66,11 @@ def replacing(path: str, prefix: str = ".output-"):
             yield file
             file.flush()
             os.fsync(file.fileno())
-        if os.path.exists(target):
+        # Recheck after the run. Replacing a pipe or device would destroy its directory
+        # entry instead of writing to it. A caller may also use replacing without preflight.
+        if os.path.lexists(target):
+            if not os.path.isfile(target):
+                raise OSError(f"{path} is not a regular file")
             shutil.copymode(target, temporary)
         os.replace(temporary, target)
     except BaseException:
