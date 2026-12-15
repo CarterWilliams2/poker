@@ -57,3 +57,32 @@ def test_everything_written_is_on_disk_before_the_file_takes_its_place(tmp_path,
     with replacing(str(tmp_path / "out.txt")) as file:
         file.write("the new run\n")
     assert sizes == [len("the new run\n")]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+@pytest.mark.parametrize("through_link", [False, True])
+def test_an_output_cannot_replace_a_pipe(tmp_path, through_link):
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    target = pipe
+    if through_link:
+        target = tmp_path / "link"
+        target.symlink_to(pipe)
+    assert "regular file" in output_path_problem(str(target))
+    with pytest.raises(OSError, match="regular file"):
+        with replacing(str(target)) as file:
+            file.write("new data")
+    assert pipe.is_fifo()
+    assert target.is_symlink() == through_link
+    assert not list(tmp_path.glob(".output-*"))
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_pipe_created_during_a_run_is_preserved(tmp_path):
+    target = tmp_path / "destination"
+    with pytest.raises(OSError, match="regular file"):
+        with replacing(str(target)) as file:
+            file.write("new data")
+            os.mkfifo(target)
+    assert target.is_fifo()
+    assert list(tmp_path.iterdir()) == [target]
