@@ -1,15 +1,11 @@
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, slots=True)
 class Card:
-    def __init__(self, value: str, suit: str):
-        self._value = value
-        self._suit = suit
-
-    @property
-    def value(self):
-        return self._value
-
-    @property
-    def suit(self):
-        return self._suit
+    """A playing card, equal to any other Card of the same rank and suit."""
+    value: str
+    suit: str
 
     def to_string(self):
-        return self._value + " of " + self._suit
+        return self.value + " of " + self.suit

@@ -303,7 +303,7 @@ def read_records(lines: Iterable[str]) -> Iterator[dict]:
 
 def record_events(record: dict) -> list[MatchEvent]:
     """The events a record was written from, in the order they happened. Cards come back as
-    new Card objects, which only equal themselves, so compare them by card_text. A match
+    new Card objects equal by rank and suit to the originals. A match
     line has no event of its own, so gives an empty list."""
     kind = record["type"]
     if kind == "busted":
