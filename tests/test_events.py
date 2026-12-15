@@ -19,7 +19,7 @@ NEXT_STREET = {0: Street.FLOP, 3: Street.TURN, 4: Street.RIVER}
 
 
 def plain(value):
-    """An event with its cards written like "AS", since Cards only equal themselves."""
+    """An event with its cards written like "AS" for compact expected results."""
     if isinstance(value, Card):
         return value.value + value.suit
     if dataclasses.is_dataclass(value):
