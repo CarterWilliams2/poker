@@ -79,3 +79,19 @@ def test_duplicate_cli_rejects_conflicts(monkeypatch, args, capsys):
         simulate.main()
     assert error.value.code == 2
     assert "--duplicate" in capsys.readouterr().err.split("error:")[-1]
+
+
+@pytest.mark.parametrize("kind", [Simulation, CashSimulation])
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_extending_a_seeded_mixed_run_preserves_earlier_history(kind, duplicate):
+    # Reproduce a short run inside a longer one even when the job split changes.
+    def history(count, workers):
+        file = io.StringIO()
+        seats = [(name, AGENTS["random"]) for name in NAMES]
+        options = {"max_hands": 3} if kind is Simulation else {}
+        kind(seats, 30, 1, 2, workers=workers, rng=random.Random(123),
+             history=HandHistoryWriter(file), seating="mixed",
+             duplicate=duplicate, **options).run(count)
+        return file.getvalue()
+
+    assert history(32, 2).startswith(history(8, 1))

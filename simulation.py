@@ -269,13 +269,14 @@ class Simulation:
     def _run_independent(self, games: int, on_game: Callable[[int, None], None] | None,
                          results: SimulationResults):
         count = len(self._seats)
+        # Draw the seating seed before the game seeds so extending a run keeps its prefix.
+        seatings = _seatings(count, _order_rng(self._seating, self._rng))
         if self._duplicate:
             # A round's games share its seed, so build the same agents and deal the same cards.
             seeds = [seed for seed in _unit_seeds(self._rng, games // count)
                      for _ in range(count)]
         else:
             seeds = _unit_seeds(self._rng, games)
-        seatings = _seatings(count, _order_rng(self._seating, self._rng))
         # Made as they're sent, so the seatings are never all held at once.
         jobs = (_Games(self._seats, self._starting_chips, self._schedule, self._max_hands,
                        tuple(itertools.islice(seatings, len(job_seeds))), job_seeds,
@@ -464,8 +465,9 @@ class CashSimulation:
 
     def _run_independent(self, deals: int, on_deal: Callable[[int], None] | None,
                          results: CashResults):
-        seeds = _unit_seeds(self._rng, deals)
+        # As for tournaments, seating must be independent of the number of deals.
         deal_seatings = self._deal_seatings()
+        seeds = _unit_seeds(self._rng, deals)
         # Made as they're sent, so the seatings are never all held at once.
         jobs = (_Deals(self._seats, self._starting_chips, self._schedule,
                        tuple(itertools.islice(deal_seatings, len(job_seeds))), job_seeds,
