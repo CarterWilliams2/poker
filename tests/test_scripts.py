@@ -86,10 +86,6 @@ def test_simulate_replaces_the_history_once_the_run_is_over(old_file, monkeypatc
 TINY = (Matchup("heads-up vs random", ("random",), 4, 1),)
 
 
-def tiny_benchmark(bot, name, workers=1, suite=None, on_matchup=None):
-    return benchmarking.run_benchmark(bot, name, workers, TINY, on_matchup)
-
-
 def test_benchmark_checks_its_settings_before_touching_the_json(old_file, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         run(benchmark, monkeypatch, "--workers", "0", "--json", str(old_file))
@@ -126,8 +122,8 @@ def test_benchmark_leaves_the_old_json_if_writing_fails_part_way(old_file, monke
 
 
 def test_benchmark_replaces_the_json_once_the_run_is_over(old_file, monkeypatch):
-    monkeypatch.setattr(benchmark, "run_benchmark", tiny_benchmark)
+    monkeypatch.setattr(benchmark, "SUITE", TINY)
     run(benchmark, monkeypatch, "--json", str(old_file))
-    expected = tiny_benchmark(benchmark.AGENTS["tuned"], "tuned").to_json()
+    expected = benchmarking.run_benchmark(benchmark.AGENTS["tuned"], "tuned", suite=TINY).to_json()
     assert old_file.read_text() == expected
     assert os.listdir(old_file.parent) == [old_file.name]
