@@ -430,3 +430,48 @@ def test_a_read_only_file_is_refused(tmp_path):
         assert json_path_problem(str(read_only)) == f"{read_only} can't be written to"
     finally:
         os.chmod(read_only, 0o600)
+
+
+def test_paired_benchmark_measures_uncertainty_across_deal_differences():
+    import statistics
+
+    result = run_benchmark(AGENTS["random"], "random", suite=SMALL, baseline="calling")
+    for row in result.results:
+        m = row.matchup
+        deals = []
+        for bot in ("random", "calling"):
+            seats = [(BOT_SEAT, AGENTS[bot])] + [(n, AGENTS[n]) for n in m.opponents]
+            run = CashSimulation(seats, 100, 1, 2, workers=1, rng=random.Random(m.seed)).run(m.deals)
+            deals.append(run.records[BOT_SEAT].deals)
+        changes = [a - b for a, b in zip(*deals)]
+        assert row.bb_per_100 == pytest.approx(100 * statistics.mean(changes))
+        assert row.margin == pytest.approx(196 * statistics.stdev(changes) / math.sqrt(m.deals))
+        assert sum(row.others.values()) == pytest.approx(-row.bb_per_100)
+    reverse = run_benchmark(AGENTS["calling"], "calling", 2, SMALL, baseline="random")
+    assert reverse.score == -result.score
+    assert reverse.margin == result.margin
+
+
+def test_comparing_a_bot_with_itself_has_zero_margin():
+    result = run_benchmark(AGENTS["random"], "random", suite=SMALL, baseline="random")
+    assert result.score == result.margin == 0
+    assert all(r.margin == r.bb_per_100 == 0 for r in result.results)
+    with pytest.raises(ValueError, match="Unknown baseline"):
+        run_benchmark(AGENTS["random"], "random", suite=SMALL, baseline="missing")
+
+
+def test_paired_cli_labels_the_difference(monkeypatch, tmp_path, capsys):
+    import benchmark
+
+    path = tmp_path / "comparison.json"
+    monkeypatch.setattr(benchmark, "SUITE", SMALL)
+    monkeypatch.setattr(sys, "argv", ["benchmark.py", "--bot", "random", "--baseline", "calling",
+                                     "--json", str(path)])
+    benchmark.main()
+    output = capsys.readouterr()
+    assert "random minus calling (paired differences)" in output.out
+    assert "420 hands" in output.err
+    data = json.loads(path.read_text())
+    assert data["metric"] == "paired_difference_bb_per_100"
+    assert data["baseline"] == "calling" and data["bot"] == "random"
+    assert "baseline" not in json.loads(run_benchmark(AGENTS["random"], "random", suite=SMALL).to_json())
