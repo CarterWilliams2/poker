@@ -85,6 +85,16 @@ export function bubblesAt(messages: TableMessage[], index: number): Bubbles {
   return bubbles
 }
 
+// Who the table is waiting for at messages[index], and null when nobody is about to act. It says only
+// who, from the message that comes next, and never what they do. Until that has arrived nobody is
+// named, unless it's already your turn.
+export function nextToAct(messages: TableMessage[], index: number): string | null {
+  if (messages[index].type === 'your_turn') return YOU
+  const next = messages[index + 1]
+  if (next?.type === 'your_turn') return YOU
+  return next?.type === 'action' ? next.name : null
+}
+
 // The hands shown at this hand's showdown, if it has had one by messages[index].
 function shownAt(messages: TableMessage[], index: number): ShownHand[] {
   for (let at = index; at >= 0 && messages[at].table.hand === messages[index].table.hand; at--) {

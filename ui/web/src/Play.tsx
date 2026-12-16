@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { playGame } from './api.ts'
-import { bubblesAt, listOf, payoutAt, sweptBets } from './events.ts'
+import { bubblesAt, listOf, nextToAct, payoutAt, sweptBets } from './events.ts'
 import HandLog from './HandLog.tsx'
 import { biggestPot, handLog, handResult, ordinal, type HandResult } from './log.ts'
 import { PlaybackControls } from './Playback.tsx'
@@ -69,6 +69,11 @@ export function PlayGame({ settings, rematch = false, onRematch = () => {} }: Pl
   const message = messages[shown]
   const refused = moved.at === shown && refusals.length > moved.refusals
   const turn = message?.type === 'your_turn' && (moved.at !== shown || refused) ? message : null
+  // Once you've moved, or the game can't go on, it isn't your turn any more.
+  const yourTurn = turn !== null && !problem
+  // Whose turn the table shows.
+  const toAct =
+    message && (message.type !== 'your_turn' || yourTurn) ? nextToAct(messages, shown) : null
   // Between hands, how the one that's just ended went.
   const result = held ? handResult(messages, shown) : null
   const resultId = useId()
@@ -78,7 +83,8 @@ export function PlayGame({ settings, rematch = false, onRematch = () => {} }: Pl
   const nextHand = useRef<HTMLButtonElement>(null)
   // When the result came up, so a change of speed doesn't start Auto-continue's wait over.
   const resultSince = useRef(0)
-  // What a screen reader hears when a result comes up while you're busy elsewhere on the page.
+  // What a screen reader hears when it's your turn, or when a result comes up while you're busy
+  // elsewhere on the page.
   const [announcement, setAnnouncement] = useState('')
 
   function move(chosen: Move) {
@@ -101,14 +107,14 @@ export function PlayGame({ settings, rematch = false, onRematch = () => {} }: Pl
   // page, it's announced instead.
   useEffect(() => {
     if (!result) {
-      setAnnouncement('')
+      setAnnouncement(yourTurn ? 'Your turn.' : '')
       return
     }
     resultSince.current = Date.now()
     const active = document.activeElement
     if (active === document.body || active === yourMove.current) nextHand.current!.focus()
     else setAnnouncement(announce(result, autoContinue))
-  }, [held, shown])
+  }, [held, shown, yourTurn])
 
   // With Auto-continue on, the next hand comes by itself once there's been time to read the result.
   // Time it has already been up counts, the way it does for each message in usePlayback.
@@ -152,6 +158,8 @@ export function PlayGame({ settings, rematch = false, onRematch = () => {} }: Pl
               bubbles={bubblesAt(messages, shown)}
               swept={sweptBets(messages, shown)}
               payout={payoutAt(messages, shown)}
+              toAct={toAct}
+              paused={paused}
               speed={speed}
             >
               {result && <ResultOverlay id={resultId} result={result} />}

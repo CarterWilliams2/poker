@@ -15,6 +15,10 @@ type TableProps = {
   // A pot being paid to its winners, or a bet nobody called going back, from payoutAt in
   // events.ts.
   payout?: Payout | null
+  // Whose turn it is, from nextToAct in events.ts. Left out, no seat is marked.
+  toAct?: string | null
+  // Whether playing is paused, which holds the dots beside a bot that's to act still.
+  paused?: boolean
   // How fast it's playing, from SPEEDS in Playback.tsx. Animations keep up with it.
   speed?: number
   // Anything to lay over the table, sized in em like the rest of it.
@@ -27,6 +31,8 @@ export default function Table({
   bubbles = {},
   swept = {},
   payout = null,
+  toAct = null,
+  paused = false,
   speed = 1,
   children,
 }: TableProps) {
@@ -72,6 +78,8 @@ export default function Table({
             bubbleTitle={table.street === 'showdown' ? 'Hand' : 'Last action'}
             swept={swept[seat.name]}
             payout={payout}
+            toAct={seat.name === toAct}
+            paused={paused}
             lookOf={lookOf}
           />
         ))}
@@ -89,13 +97,16 @@ type SeatProps = {
   bubbleTitle: string
   swept?: number
   payout: Payout | null
+  toAct: boolean
+  paused: boolean
   lookOf: (card: string) => CardLook | undefined
 }
 
 // One player. styles.css uses the direction to place them around the table, with their bet and the
 // dealer button in front of them, towards the middle.
 function Seat(props: SeatProps) {
-  const { seat, direction, hasButton, bubble, bubbleTitle, swept, payout, lookOf } = props
+  const { seat, direction, hasButton, bubble, bubbleTitle, swept, payout, toAct, paused, lookOf } =
+    props
   const place = { '--across': direction.across, '--down': direction.down } as CSSProperties
   const winning = payout?.winners.includes(seat.name) ?? false
   // Chips coming to this player: a pot they won from the middle, or their own bet coming back.
@@ -103,8 +114,14 @@ function Seat(props: SeatProps) {
   // Only you still have cards after folding. They're dimmed, and named for a screen reader, which
   // can't tell that they are.
   const foldedCards = seat.folded && seat.cards !== null && seat.cards.length > 0
+  const look = winning ? 'seat winning' : toAct ? 'seat to-act' : 'seat'
   return (
-    <section className={winning ? 'seat winning' : 'seat'} aria-label={seat.name} style={place}>
+    <section
+      className={look}
+      aria-label={seat.name}
+      aria-current={toAct ? 'true' : undefined}
+      style={place}
+    >
       <div
         className={foldedCards ? 'seat-cards folded' : 'seat-cards'}
         {...(foldedCards && { role: 'group', 'aria-label': 'Folded cards' })}
@@ -121,6 +138,19 @@ function Seat(props: SeatProps) {
         {bubble && (
           <span className={bubble.latest ? 'bubble latest' : 'bubble'} title={bubbleTitle}>
             {bubble.text}
+          </span>
+        )}
+        {/* A bot has usually chosen its move by the time this shows, so it doesn't say "thinking". */}
+        {toAct && (
+          <span className="turn">
+            {seat.name === YOU ? 'Your turn' : 'To act'}
+            {seat.name !== YOU && (
+              <span className={paused ? 'dots paused' : 'dots'} aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+            )}
           </span>
         )}
       </div>

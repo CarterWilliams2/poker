@@ -301,6 +301,74 @@ code {
     0 0.15em 0.4em rgb(0 0 0 / 50%);
 }
 
+/* Whoever is to act has a pale ring round their nameplate and a label hanging from the bottom of it,
+   clear of the bubble with their last action at the top. Gold is for what has just happened. */
+.seat.to-act .nameplate {
+  box-shadow:
+    0 0 0 0.15em #f4f1e8,
+    0 0 0.9em 0.2em rgb(244 241 232 / 45%);
+}
+
+.turn {
+  position: absolute;
+  left: 50%;
+  top: calc(100% - 0.35em);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  padding: 0.05em 0.6em;
+  border-radius: 999px;
+  background: #f4f1e8;
+  color: #10201a;
+  font-size: 0.75em;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.dots {
+  display: flex;
+  gap: 0.15em;
+}
+
+.dots i {
+  width: 0.25em;
+  height: 0.25em;
+  border-radius: 50%;
+  background: currentcolor;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .dots i {
+    animation: wait-to-act calc(0.9s / var(--speed)) ease-in-out infinite;
+  }
+
+  .dots i:nth-child(2) {
+    animation-delay: calc(0.15s / var(--speed));
+  }
+
+  .dots i:nth-child(3) {
+    animation-delay: calc(0.3s / var(--speed));
+  }
+
+  .dots.paused i {
+    animation-play-state: paused;
+  }
+}
+
+@keyframes wait-to-act {
+  0%,
+  60%,
+  100% {
+    opacity: 1;
+  }
+
+  30% {
+    opacity: 0.25;
+  }
+}
+
 /* While a pot won at a showdown is paid, the five cards that make each winner's hand are ringed in
    gold, and every other card on the table is dimmed. */
 .felt .card.best {
