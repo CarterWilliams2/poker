@@ -330,3 +330,32 @@ def test_simulations_play_every_game_and_deal_from_the_first_level():
         {"A": [-0.2], "B": [-0.7], "C": [0.9]}
     with pytest.raises(ValueError, match="its schedule can only have one"):
         CashSimulation(seats, 100, schedule=RISING)
+
+
+@pytest.mark.parametrize("bad", [True, False, 1.0, 1.5, float("nan"), float("inf"), "1"])
+def test_stakes_and_level_lengths_must_be_whole_numbers(bad):
+    for field in ("small_blind", "big_blind", "ante"):
+        settings = dict(small_blind=1, big_blind=2, ante=0)
+        settings[field] = bad
+        with pytest.raises(ValueError, match=field):
+            BlindLevel(**settings)
+    with pytest.raises(ValueError, match="hands_per_level"):
+        BlindSchedule(RISING.levels, bad)
+
+
+@pytest.mark.parametrize("flag", [0, 1, "false", None])
+def test_the_ante_kind_must_be_a_boolean(flag):
+    with pytest.raises(ValueError, match="big_blind_ante"):
+        BlindLevel(1, 2, 1, flag)
+
+
+def test_integer_like_settings_become_plain_chip_counts_and_lengths():
+    class Two:
+        def __index__(self):
+            return 2
+
+    level = BlindLevel(1, Two(), Two())
+    schedule = BlindSchedule([level, BlindLevel(2, 4)], Two())
+    assert type(level.big_blind) is type(level.ante) is type(schedule.hands_per_level) is int
+    assert schedule.stakes(2) == BlindLevel(1, 2, 2)
+    assert schedule.stakes(3) == BlindLevel(2, 4)
