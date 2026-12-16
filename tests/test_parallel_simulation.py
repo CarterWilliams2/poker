@@ -331,13 +331,24 @@ def test_jobs_of_many_games_or_deals_give_the_same_results():
 
 
 def test_jobs_cover_every_unit_once_in_order_and_stay_short():
-    seeds = list(range(100_000))
-    jobs = _jobs(seeds, 8, DEALS_A_JOB)
-    assert [seed for _, job in jobs for seed in job] == seeds
-    assert [first for first, _ in jobs] == list(range(0, 100_000, DEALS_A_JOB))
-    # Short jobs are what let Ctrl-C stop in a fraction of a second.
-    assert max(len(job) for _, job in jobs) == DEALS_A_JOB == 20
-    # A small run still gives every worker about eight jobs to share.
-    assert [len(job) for _, job in _jobs(seeds[:160], 2, DEALS_A_JOB)] == [10] * 16
-    assert all(len(job) == 1 for _, job in _jobs(seeds[:50], 1, DEALS_A_JOB))
-    assert all(len(job) == GAMES_A_JOB == 1 for _, job in _jobs(seeds[:500], 8, GAMES_A_JOB))
+    rng = random.Random(1)
+    expected = random.Random(1)
+    jobs = list(_jobs(rng, 100_003, 8, DEALS_A_JOB))
+    assert [seed for job in jobs for seed in job] == [expected.getrandbits(64) for _ in range(100_003)]
+    assert max(map(len, jobs)) == DEALS_A_JOB == 20
+    assert len(jobs[-1]) == 3
+    assert [len(job) for job in _jobs(rng, 160, 2, DEALS_A_JOB)] == [10] * 16
+    assert all(len(job) == 1 for job in _jobs(rng, 50, 1, DEALS_A_JOB))
+    assert all(len(job) == GAMES_A_JOB == 1 for job in _jobs(rng, 500, 8, GAMES_A_JOB))
+
+
+def test_seed_batches_only_draw_as_needed_and_carry_duplicates_across_jobs():
+    rng = random.Random(42)
+    expected = random.Random(42)
+    jobs = _jobs(rng, 300_000, 2, 2, repeats=3)
+    assert rng.getstate() == expected.getstate()
+    first = expected.getrandbits(64)
+    assert next(jobs) == (first, first)
+    assert rng.getstate() == expected.getstate()
+    assert next(jobs) == (first, expected.getrandbits(64))
+    assert rng.getstate() == expected.getstate()
