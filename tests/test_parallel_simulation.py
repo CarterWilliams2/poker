@@ -352,3 +352,23 @@ def test_seed_batches_only_draw_as_needed_and_carry_duplicates_across_jobs():
     assert rng.getstate() == expected.getstate()
     assert next(jobs) == (first, expected.getrandbits(64))
     assert rng.getstate() == expected.getstate()
+
+
+@pytest.mark.parametrize("kind", [Simulation, CashSimulation])
+@pytest.mark.parametrize("workers", [None, 1, 2])
+def test_invalid_run_counts_leave_the_random_source_alone(kind, workers):
+    rng = random.Random(85)
+    seats = HEADS_UP if workers else [(name, build(rng)) for name, build in HEADS_UP]
+    simulation = kind(seats, 30, schedule=FIXED, rng=rng, workers=workers, seating="mixed")
+    before = rng.getstate()
+    for count, error in [(-1, ValueError), (False, TypeError), (True, TypeError),
+                         (1.0, TypeError), (2.5, TypeError)]:
+        with pytest.raises(error):
+            simulation.run(count, lambda *_: pytest.fail("reported progress"))
+        assert rng.getstate() == before
+
+    class Zero:
+        def __index__(self):
+            return 0
+
+    assert simulation.run(Zero()).hands == 0
