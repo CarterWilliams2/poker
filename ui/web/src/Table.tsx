@@ -100,9 +100,15 @@ function Seat(props: SeatProps) {
   const winning = payout?.winners.includes(seat.name) ?? false
   // Chips coming to this player: a pot they won from the middle, or their own bet coming back.
   const coming = payout?.chips[seat.name]
+  // Only you still have cards after folding. They're dimmed, and named for a screen reader, which
+  // can't tell that they are.
+  const foldedCards = seat.folded && seat.cards !== null && seat.cards.length > 0
   return (
     <section className={winning ? 'seat winning' : 'seat'} aria-label={seat.name} style={place}>
-      <div className="seat-cards">
+      <div
+        className={foldedCards ? 'seat-cards folded' : 'seat-cards'}
+        {...(foldedCards && { role: 'group', 'aria-label': 'Folded cards' })}
+      >
         {seat.cards === null
           ? [0, 1].map((index) => <CardBack key={index} />)
           : seat.cards.map((card) => <Card key={card} card={card} look={lookOf(card)} />)}

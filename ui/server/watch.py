@@ -104,8 +104,9 @@ class MatchReporter:
     sends before play_hand returns.
 
     With a viewer, it reports the match as the player of that name sees it: everyone else's cards
-    stay face down until a showdown, and the match ends when the viewer runs out of chips. Without
-    one, it shows every player's cards, for watching.
+    stay face down until a showdown, their own stay face up to the end of the hand even if they
+    fold, and the match ends when the viewer runs out of chips. Without one, it shows every player's
+    cards, for watching.
     """
 
     def __init__(self, settings: TableSettings, seats: list, seed: int, deck_rng: random.Random,
@@ -222,7 +223,11 @@ class MatchReporter:
         seat = self._seats[player.name]
         self._update_chips()
         if action == "fold":
-            seat.update(folded=True, cards=[])
+            seat["folded"] = True
+            # The engine clears a player's cards when they fold. The viewer still knows their own,
+            # so those stay as they were dealt until the next hand's are.
+            if player is not self._viewer:
+                seat["cards"] = []
         elif amount > 0:
             seat["bet"] = amount
         self._report("action", name=player.name, action=action, amount=amount)

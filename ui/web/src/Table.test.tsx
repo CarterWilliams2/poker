@@ -80,6 +80,28 @@ test("draws another player's cards face down while the server keeps them hidden"
   expect(faceDownIn(seatOf('Random 2'))).toBe(2)
 })
 
+test('keeps your cards on the table once you fold, marked as folded', () => {
+  const seats = (folded: boolean) => [
+    seat('You', { cards: ['AS', '10H'], folded }),
+    seat('Random 2', { cards: [], folded: true }),
+    seat('Calling 3', { cards: null }),
+  ]
+  const foldedCards = () => screen.queryAllByRole('group', { name: 'Folded cards' })
+  const { rerender } = render(<Table table={table({ seats: seats(false) })} />)
+  expect(foldedCards()).toEqual([])
+  rerender(<Table table={table({ seats: seats(true) })} />)
+  // Only yours: a bot that folds has no cards to mark.
+  expect(foldedCards()).toHaveLength(1)
+  expect(seatOf('You').contains(foldedCards()[0])).toBe(true)
+  // The class is what dims them, in styles.css.
+  expect(foldedCards()[0].className).toBe('seat-cards folded')
+  expect(cardsIn(foldedCards()[0])).toEqual(['Ace of spades', '10 of hearts'])
+  // The next hand has new cards, which aren't folded.
+  rerender(<Table table={table({ seats: [seat('You', { cards: ['2C', '3D'] })] })} />)
+  expect(foldedCards()).toEqual([])
+  expect(cardsIn(seatOf('You'))).toEqual(['2 of clubs', '3 of diamonds'])
+})
+
 test('shows a bet only for a player who has one', () => {
   render(<Table table={table({ seats: [seat('Tuned 1', { bet: 40 }), seat('Random 2')] })} />)
   expect(betIn(seatOf('Tuned 1'))).toBe('40')
