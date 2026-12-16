@@ -60,7 +60,7 @@ And in each seat:
 | `name` | The bot and the seat number, like `Tuned 1`. |
 | `chips` | The player's stack, not counting their `bet`. |
 | `bet` | The chips in front of them this betting round. |
-| `cards` | Their two cards, which watching shows for every player. Empty once they fold or while they're busted. When [playing](#playing-against-bots-wsplay), `null` for anyone else's cards while they're face down. |
+| `cards` | Their two cards, which watching shows for every player. Empty once they fold or while they're busted. When [playing](#playing-against-bots-wsplay), `null` for anyone else's cards while they're face down, and yours stay after you fold. |
 | `folded` | Whether they've folded this hand. |
 | `place` | Where they finished, once they've busted, and `null` until then. |
 
@@ -119,7 +119,7 @@ Only `type` is required, and anything else gets an `error`, the same as for watc
 
 ### What you can see
 
-The `table` in every message is the table as you see it. Your `cards` are face up, and everyone else's are `null` from `hand_start` on: face down. They turn over in the `showdown`'s `table`, which also lists them in `hands`, and stay face up until the next `hand_start`. A player who folds has no cards, and nobody shows their cards when everyone else folds, so no other player's cards are ever sent before a showdown. Each player's `best` five come from their own `cards` and the `board`, so they never show anything the showdown doesn't, and `returned` and `pot` only name players.
+The `table` in every message is the table as you see it. Your `cards` are face up until the next `hand_start`, even after you fold, when `folded` is what says you're out of the hand. Everyone else's are `null` from `hand_start` on: face down. They turn over in the `showdown`'s `table`, which also lists them in `hands`, and stay face up until the next `hand_start`. Any other player who folds has no cards, and nobody shows their cards when everyone else folds, so no other player's cards are ever sent before a showdown. Each player's `best` five come from their own `cards` and the `board`, so they never show anything the showdown doesn't, and `returned` and `pot` only name players.
 
 ### `your_turn`
 

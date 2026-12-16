@@ -511,6 +511,35 @@ test('a bot that wins with everyone else folded never turns its cards over, even
   expect(document.querySelectorAll('.card.best, .card.dim')).toHaveLength(0)
 })
 
+test('your cards stay after you fold to the end of the hand, and the next hand has its own', () => {
+  playing()
+  for (const message of GAME) sockets[0].receive(message)
+  const step = () => fireEvent.click(screen.getByRole('button', { name: 'Step' }))
+  const you = () => screen.getByRole('region', { name: 'You' })
+  const cards = () =>
+    within(you())
+      .queryAllByRole('img', { name: / of / })
+      .map((card) => card.getAttribute('aria-label'))
+  const marked = () => within(you()).queryAllByRole('group', { name: 'Folded cards' }).length
+  const fold = GAME.findIndex(
+    (message) => message.type === 'action' && message.name === 'You' && message.action === 'fold',
+  )
+  const nextHand = GAME.findIndex((message, at) => at > fold && message.type === 'hand_start')
+  for (let at = 0; at < fold - 1; at++) step()
+  const dealt = cards()
+  expect(dealt).toHaveLength(2)
+  expect(marked()).toBe(0)
+  for (let at = fold; at < nextHand; at++) {
+    step()
+    expect(cards()).toEqual(dealt)
+    expect(marked()).toBe(1)
+  }
+  step()
+  expect(cards()).toHaveLength(2)
+  expect(cards()).not.toEqual(dealt)
+  expect(marked()).toBe(0)
+})
+
 test('when you win at a showdown, your cards that played are picked out', () => {
   playing()
   for (const message of GAME) sockets[0].receive(message)

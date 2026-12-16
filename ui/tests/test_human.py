@@ -181,6 +181,36 @@ def engine_game(choose, opponents, chips, seed, seat=1):
             "standings": [player.name for player in match.standings()]}
 
 
+@pytest.mark.parametrize("choose, opponents, chips, seed, your_seat", [
+    (folder, ["random", "aggressive", "calling"], 30, 2, 3),
+    (every_third_hand_folds, ["random", "calling"], 100, 3, 3),
+    (every_third_hand_folds, ["random", "calling", "random", "aggressive", "random", "calling",
+                              "random"], 40, 11, 8),
+])
+def test_your_cards_stay_after_you_fold_until_the_next_hand(choose, opponents, chips, seed,
+                                                            your_seat):
+    """Checks your cards in every message of each hand you fold against the ones the engine dealt
+    you, and that the next hand starts with its own."""
+    turns = engine_game(choose, opponents, chips, seed, your_seat)["turns"]
+    dealt = {hand: cards for hand, _, cards in turns}
+    seen = set()
+    folded_in = None
+    for message in play(choose, opponents=opponents, chips=chips, seed=seed, seat=your_seat):
+        hand, you = message["table"]["hand"], seat(message["table"], YOU)
+        if message["type"] == "hand_start":
+            assert not you["folded"] and len(you["cards"]) == 2
+            if folded_in is not None:
+                assert you["cards"] != dealt[folded_in]
+                seen.add("dealt in again")
+            folded_in = None
+        if hand in dealt:
+            assert you["cards"] == dealt[hand], message
+        if you["folded"]:
+            folded_in = hand
+            seen.add(message["type"])
+    assert {"action", "street", "showdown", "pot", "dealt in again"} <= seen
+
+
 def reported_game(messages):
     """The same record, from the messages."""
     hands = []

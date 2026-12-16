@@ -7,7 +7,8 @@ export type SeatState = {
   name: string
   chips: number
   bet: number
-  // Null while they're face down, which only happens when you're playing.
+  // Null while they're face down, which only happens when you're playing. Empty once a player
+  // folds, except for you, who can still see yours.
   cards: string[] | null
   folded: boolean
   place: number | null
