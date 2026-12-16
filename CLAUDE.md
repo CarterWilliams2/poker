@@ -4,7 +4,7 @@ A Texas Hold'em engine in Python, with bots, simulations and a tuner, and a UI b
 
 ## Start here, including after a usage reset
 
-1. Check `git status -sb`, `git worktree list`, `python3 tools/team.py status` and the open PRs.
+1. Check `git status -sb`, `git worktree list`, `python3 tools/team.py status --brief` and the open PRs.
    If installed, read the current queue in `~/.claude/poker/flow/README.md` and the relevant handoff. Verify the branch, dirty files and PR head.
    Older session plans may describe merged work. Preserve uncommitted changes and running jobs.
 2. Claude coordinates, implements the UI and develops the solver and strategy. Codex handles
@@ -21,8 +21,8 @@ A Texas Hold'em engine in Python, with bots, simulations and a tuner, and a UI b
 ### Writer and review queue
 
 From a feature worktree on this machine, use the following commands with the actual worker
-ID and PR details. Linked worktrees share one queue through Git's common directory. Older
-branches can run the script by absolute path from an updated checkout.
+ID and PR details. Linked worktrees share one queue through Git's common directory. Use `--brief` on any command to omit notes from output. Read full status for review details.
+Older branches can run the script by absolute path from an updated checkout.
 
 - Before editing, run `python3 tools/team.py claim WORKER`. Stop if the claim fails.
 - On pause, record the branch, commit, dirty files, tests, open risks and next command.

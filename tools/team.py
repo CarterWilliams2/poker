@@ -50,6 +50,7 @@ def main():
     parser.add_argument("owner", nargs="?", help="Unique worker ID, stable until release")
     parser.add_argument("note", nargs="?", help="PR and base, or review evidence")
     parser.add_argument("--reviewed-head", help="full commit ID inspected before pass or revise")
+    parser.add_argument("--brief", action="store_true", help="omit request and evidence text from output")
     args = parser.parse_args()
     verdict = args.command in ("pass", "revise")
     if verdict and not args.reviewed_head:
@@ -82,7 +83,14 @@ def main():
             with tempfile.NamedTemporaryFile("w", dir=common, delete=False) as temp:
                 json.dump(state, temp, indent=2)
             os.replace(temp.name, path)
-        print(json.dumps(state, indent=2))
+        if args.brief:
+            # Keep the full queue on disk, even for commands that just changed it.
+            reviews = {branch: {key: value for key, value in item.items()
+                                if key not in ("request", "evidence")}
+                       for branch, item in state["reviews"].items()}
+            print(json.dumps({"writers": state["writers"], "reviews": reviews}))
+        else:
+            print(json.dumps(state, indent=2))
 
 
 if __name__ == "__main__":

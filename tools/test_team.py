@@ -33,6 +33,18 @@ class TeamTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
 
+    def test_brief_output_preserves_the_full_queue(self):
+        self.team("two", "claim", "B")
+        pending = self.team("one", "request", "A", "details", "--brief")
+        item = pending["reviews"]["one"]
+        self.assertEqual(set(item), {"author", "head"})
+        done = self.team("one", "pass", "C", "checks", "--reviewed-head", item["head"], "--brief")
+        self.assertEqual(done, self.team("main", "status", "--brief"))
+        self.assertEqual(done["writers"], {"two": "B"})
+        self.assertEqual(done["reviews"]["one"], dict(item, reviewer="C", result="pass"))
+        full = self.team("main", "status")["reviews"]["one"]
+        self.assertEqual(full, dict(done["reviews"]["one"], request="details", evidence="checks"))
+
     def test_shared_slots(self):
         self.team("main", "claim", "root", error="feature worktree")
         self.team("one", "claim", "A")
