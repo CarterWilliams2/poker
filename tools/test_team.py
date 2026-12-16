@@ -51,17 +51,30 @@ class TeamTest(unittest.TestCase):
         dirty.touch()
         self.team("one", "request", "A", "PR 1", error="clean worktree")
         dirty.unlink()
-        self.assertFalse(self.team("one", "request", "A", "PR 1")["writers"])
-        self.team("one", "pass", "A", "OK", error="own work")
+        request = self.team("one", "request", "A", "PR 1")
+        self.assertFalse(request["writers"])
+        old = request["reviews"]["one"]["head"]
+        self.team("one", "pass", "B", "OK", error="--reviewed-head")
+        self.team("one", "request", "A", "PR 1", "--reviewed-head", old, error="only to pass")
+        self.team("one", "pass", "A", "OK", "--reviewed-head", old, error="own work")
         self.git("-C", "one", "-c", "user.name=Test", "-c", "user.email=test@example.com",
                  "commit", "--no-gpg-sign", "--allow-empty", "-m", "New head")
-        self.team("one", "pass", "B", "OK", error="exact commit")
-        self.team("one", "request", "A", "PR 1 updated")
-        self.team("one", "revise", "B", "One issue")
-        self.team("one", "pass", "B", "OK", error="already recorded")
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.base / "one",
+                                       text=True).strip()
+        self.team("one", "pass", "B", "OK", "--reviewed-head", head, error="exact commit")
+        updated = self.team("one", "request", "A", "PR 1 updated")
+        # A reviewer finishes after a new commit AND a new review request arrived.
+        for command in ("pass", "revise"):
+            for stale in (old, head[:7], "HEAD"):
+                self.team("one", command, "B", "OK", "--reviewed-head", stale,
+                          error="differs from HEAD")
+        self.assertEqual(updated, self.team("main", "status"))
+        self.team("one", "revise", "B", "One issue", "--reviewed-head", head)
+        self.team("one", "pass", "B", "OK", "--reviewed-head", head, error="already recorded")
         self.assertFalse(self.team("one", "claim", "A")["reviews"])
         self.team("one", "request", "A", "New review")
-        self.assertEqual(self.team("one", "pass", "B", "OK")["reviews"]["one"]["result"], "pass")
+        passed = self.team("one", "pass", "B", "OK", "--reviewed-head", head)
+        self.assertEqual(passed["reviews"]["one"]["result"], "pass")
 
 
 if __name__ == "__main__":
