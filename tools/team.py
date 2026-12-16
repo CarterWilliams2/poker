@@ -49,7 +49,13 @@ def main():
     parser.add_argument("command", choices=["status", "claim", "release", "request", "pass", "revise"])
     parser.add_argument("owner", nargs="?", help="Unique worker ID, stable until release")
     parser.add_argument("note", nargs="?", help="PR and base, or review evidence")
+    parser.add_argument("--reviewed-head", help="full commit ID inspected before pass or revise")
     args = parser.parse_args()
+    verdict = args.command in ("pass", "revise")
+    if verdict and not args.reviewed_head:
+        parser.error("Pass --reviewed-head with the full commit ID you reviewed.")
+    if not verdict and args.reviewed_head is not None:
+        parser.error("--reviewed-head applies only to pass and revise.")
     common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
     path = common / "poker-team.json"
     with (common / "poker-team.lock").open("a") as lock:
@@ -66,8 +72,11 @@ def main():
                     parser.error("Include the PR and base or review evidence.")
                 if git("status", "--porcelain"):
                     parser.error("Review requires a clean worktree.")
+            head = git("rev-parse", "HEAD")
+            if verdict and args.reviewed_head != head:
+                parser.error("The reviewed commit differs from HEAD. Review the new commit.")
             try:
-                update(state, args.command, args.owner, branch, git("rev-parse", "HEAD"), args.note)
+                update(state, args.command, args.owner, branch, head, args.note)
             except ValueError as error:
                 parser.error(str(error))
             with tempfile.NamedTemporaryFile("w", dir=common, delete=False) as temp:

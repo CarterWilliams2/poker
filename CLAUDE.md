@@ -31,9 +31,11 @@ branches can run the script by absolute path from an updated checkout.
   This releases the slot. Send the request to the other tool when authorized. The queue
   does not wake another session or post to GitHub.
 - Codex reviews Claude changes. For Codex changes use an independent Claude reviewer.
-  Avoid duplicate reviews. Review the exact diff and callers. Record the result in that
-  feature worktree with `python3 tools/team.py pass REVIEWER "checks and evidence"` or
-  `python3 tools/team.py revise REVIEWER "findings"`. Claiming again clears the old result.
+  Avoid duplicate reviews. Before inspecting the diff and callers, capture the commit in
+  the feature checkout with `reviewed=$(git rev-parse HEAD)` and check it against the PR.
+  Record the result there with `python3 tools/team.py pass REVIEWER "checks and evidence" --reviewed-head "$reviewed"`
+  or use `revise` with findings and the same saved ID. If HEAD changed, review the new
+  commit before recording another verdict. Claiming again clears the old result.
 - Before merging, verify the reviewed SHA still matches the PR head, the base is compatible,
   CI passes and the user has authorized the merge. Recheck changed commits. A queued request
   or a green CI run alone is not approval. Leave the PR pending if the reviewer is unavailable.
