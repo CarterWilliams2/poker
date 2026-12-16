@@ -198,6 +198,38 @@ test('making a move sends it and takes the buttons away until your next turn', (
   expect(moves()).toEqual(['Fold', 'Check', 'Bet 2'])
 })
 
+test('keys make your moves only on your turn, and only once', () => {
+  playing()
+  const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key })
+  sockets[0].receive(GAME[0])
+  press('f')
+  expect(sent()).toEqual([])
+  wait(pauseAfter(GAME[0]))
+  const next = serveTurn(1)
+  press('r')
+  expect(document.activeElement).toBe(screen.getByRole('slider'))
+  expect(sent()).toEqual([])
+  press('Enter')
+  const { min_raise_to: amount } = (GAME[TURNS[0]] as YourTurnMessage).legal
+  const raise = { type: 'act', action: 'raise', amount }
+  expect(sent()).toEqual([raise])
+  expect(document.activeElement).toBe(screen.getByRole('group', { name: 'Your move' }))
+  // The turn is over, whatever is pressed before the next one.
+  for (const key of ['Enter', 'f', 'c', 'x', 'r']) press(key)
+  expect(sent()).toEqual([raise])
+  serveTurn(next)
+  press('f')
+  expect(sent()).toEqual([raise, { type: 'act', action: 'fold' }])
+})
+
+test('keys stop working when the connection is lost on your turn', () => {
+  playing()
+  serveTurn(0)
+  sockets[0].drop()
+  fireEvent.keyDown(document.body, { key: 'f' })
+  expect(sent()).toEqual([])
+})
+
 test('with nothing to call, it offers a check and a bet instead', () => {
   playing()
   playUpTo(TURNS[1])
