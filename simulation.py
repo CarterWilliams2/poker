@@ -2,6 +2,7 @@ import itertools
 import math
 import multiprocessing
 from collections import deque
+import operator
 import pickle
 import random
 import statistics
@@ -34,6 +35,16 @@ def worker_pool(workers: int):
         raise
     else:
         pool.shutdown(wait=True)
+
+def _run_count(value: int, name: str) -> int:
+    """Check before drawing a seating or deal seed, in either execution mode."""
+    if isinstance(value, bool):
+        raise TypeError(f"{name} must be an integer, got {value}.")
+    count = operator.index(value)
+    if count < 0:
+        raise ValueError(f"{name} cannot be negative, got {count}.")
+    return count
+
 
 def _check_chips(starting_chips: int):
     """Refuses stacks a game can't start with, which would leave nobody to place."""
@@ -239,6 +250,7 @@ class Simulation:
         self._duplicate = duplicate
 
     def run(self, games: int, on_game: Callable[[int, Match | None], None] | None = None):
+        games = _run_count(games, "games")
         count = len(self._seats)
         if self._duplicate and games % count:
             raise ValueError(f"With duplicate, games are played in rounds of {count}, one from "
@@ -436,6 +448,7 @@ class CashSimulation:
         return (tuple(itertools.islice(seatings, hands)) for _ in itertools.count())
 
     def run(self, deals: int, on_deal: Callable[[int], None] | None = None):
+        deals = _run_count(deals, "deals")
         results = CashResults({name: ChipRecord() for name, _ in self._seats})
         if self._workers is not None:
             return self._run_independent(deals, on_deal, results)
