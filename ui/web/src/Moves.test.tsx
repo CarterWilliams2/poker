@@ -262,3 +262,109 @@ test('with nothing to pick, there are no sizes', () => {
   showing({ min_raise_to: null, max_raise_to: null })
   expect(sizeButtons()).toEqual([])
 })
+
+const press = (key: string, target: Element = document.body, details = {}) =>
+  fireEvent.keyDown(target, { key, ...details })
+const CHECKING = { can_check: true, to_call: 0, min_raise_to: 2, max_raise_to: 96 }
+
+test.each([
+  ['f', {}, 'fold'],
+  ['c', {}, 'call'],
+  ['x', CHECKING, 'check'],
+  // Caps Lock.
+  ['F', {}, 'fold'],
+])('pressing %s makes its move, once', (key, legal, action) => {
+  const onMove = showing(legal)
+  expect(press(key)).toBe(false)
+  expect(onMove.mock.calls).toEqual([[{ action }]])
+})
+
+test("keys for moves that aren't open do nothing", () => {
+  const onMove = showing({ min_raise_to: null, max_raise_to: null })
+  expect(press('x')).toBe(true)
+  expect(press('r')).toBe(true)
+  expect(press('Enter')).toBe(true)
+  cleanup()
+  const checking = showing(CHECKING)
+  expect(press('c')).toBe(true)
+  expect([...onMove.mock.calls, ...checking.mock.calls]).toEqual([])
+})
+
+test('R goes to the slider without raising, and Enter there makes the raise', () => {
+  const onMove = showing({})
+  press('r')
+  expect(document.activeElement).toBe(slider())
+  press('r', slider())
+  expect(onMove).not.toHaveBeenCalled()
+  // What an arrow key does to a slider in a browser.
+  fireEvent.change(slider(), { target: { value: '13' } })
+  press('Enter', slider())
+  expect(onMove.mock.calls).toEqual([[{ action: 'raise', amount: 13 }]])
+})
+
+test('from the slider you can still fold or call', () => {
+  const onMove = showing({})
+  press('r')
+  press('c', slider())
+  press('f', slider())
+  expect(onMove.mock.calls).toEqual([[{ action: 'call' }], [{ action: 'fold' }]])
+})
+
+test('when all-in is the only raise, R goes to its button without pressing it', () => {
+  const onMove = showing({ min_raise_to: 100, max_raise_to: 100 })
+  press('r')
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'All in 100' }))
+  expect(onMove).not.toHaveBeenCalled()
+})
+
+test('Enter in the amount box makes the raise typed, unless it is out of range', () => {
+  const onMove = showing({})
+  type('5')
+  press('Enter', box())
+  type('')
+  press('Enter', box())
+  expect(onMove).not.toHaveBeenCalled()
+  type('25')
+  press('Enter', box())
+  expect(onMove.mock.calls).toEqual([[{ action: 'raise', amount: 25 }]])
+})
+
+test.each(['ctrlKey', 'metaKey', 'altKey', 'shiftKey', 'repeat', 'isComposing'])(
+  'a key pressed with %s does nothing',
+  (detail) => {
+    const onMove = showing({})
+    for (const key of ['f', 'c', 'r']) {
+      expect(press(key, document.body, { [detail]: true })).toBe(true)
+    }
+    press('Enter', slider(), { [detail]: true })
+    press('Enter', box(), { [detail]: true })
+    expect(onMove).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(document.body)
+  },
+)
+
+test('keys pressed in a field are left to it', () => {
+  const onMove = showing({})
+  const fields = document.createElement('div')
+  fields.innerHTML =
+    '<input /><textarea></textarea><select></select><div contenteditable><b>text</b></div>'
+  document.body.append(fields)
+  for (const field of [box(), ...fields.querySelectorAll('input, textarea, select, b')]) {
+    for (const key of ['f', 'c', 'r']) expect(press(key, field)).toBe(true)
+  }
+  fields.remove()
+  expect(onMove).not.toHaveBeenCalled()
+})
+
+test('keys go by the moves open now, and stop when your moves go', () => {
+  const before = vi.fn()
+  const after = vi.fn()
+  const page = render(<Moves turn={turn({})} bigBlind={2} onMove={before} />)
+  page.rerender(<Moves turn={turn(CHECKING, [0, 0])} bigBlind={2} onMove={after} />)
+  press('c')
+  press('x')
+  page.unmount()
+  press('f')
+  expect(before).not.toHaveBeenCalled()
+  expect(after.mock.calls).toEqual([[{ action: 'check' }]])
+})
