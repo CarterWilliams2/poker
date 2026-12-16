@@ -278,6 +278,55 @@ def test_bad_settings_are_refused(kuhn):
         MCCFR(kuhn, 2147483562 * 2147483398)
 
 
+# What compiled loops or int arithmetic would take for a whole number, and what they wouldn't.
+NOT_WHOLE = [2.5, 2.0, True, False, np.True_, np.float64(2), float("nan"), "2", None]
+BAD_COUNTS = [(-1, ValueError), (np.int64(-3), ValueError)] + \
+    [(value, TypeError) for value in NOT_WHOLE]
+
+
+def refusal(tree, name, count):
+    """The error run(count) raises on a solver that's already running, or None, and whether
+    the solver was left as it was."""
+    solver = (MCCFR(tree, 5) if name == "mccfr" else Solver(tree, name)).run(3)
+    parts = [solver.regret, solver.strategy_sum] + ([solver.state] if name == "mccfr" else [])
+    before = [part.copy() for part in parts]
+    try:
+        solver.run(count)
+        error = None
+    except Exception as problem:
+        error = type(problem).__name__
+    same = all(np.array_equal(old, new) for old, new in zip(before, parts))
+    return [error, same and solver.iterations == 3]
+
+
+@pytest.mark.parametrize("name", [*cfr.VARIANTS, "mccfr"])
+def test_bad_iteration_counts_are_refused_before_anything_changes(kuhn, name):
+    for count, error in BAD_COUNTS:
+        assert refusal(kuhn, name, count) == [error.__name__, True], repr(count)
+    # Zero iterations are allowed, and do nothing.
+    for zero in (0, np.int64(0)):
+        assert refusal(kuhn, name, zero) == [None, True]
+
+
+@pytest.mark.parametrize("make", [Solver, MCCFR])
+def test_numpy_integers_count_iterations_like_pythons(kuhn, make):
+    plain, counted = make(kuhn).run(3), make(kuhn).run(np.int8(1)).run(np.uint64(2))
+    assert np.array_equal(plain.strategy_sum, counted.strategy_sum)
+    assert counted.iterations == 3 and type(counted.iterations) is int
+
+
+@pytest.mark.parametrize("seed", NOT_WHOLE)
+def test_a_seed_that_isnt_whole_is_refused(kuhn, seed):
+    # 2.5 and True used to start the generator where 2 and 1 do.
+    with pytest.raises(TypeError, match="seed"):
+        MCCFR(kuhn, seed)
+
+
+def test_numpy_seeds_start_where_pythons_do(kuhn):
+    for seed in (np.int8(5), np.int64(5), np.uint64(5)):
+        assert MCCFR(kuhn, seed).state.tolist() == MCCFR(kuhn, 5).state.tolist()
+
+
 def test_each_seed_starts_the_generator_somewhere_new(kuhn):
     # Seeds map one to one onto the generator's starting states, top and bottom included.
     top = 2147483562 * 2147483398 - 1
@@ -290,7 +339,7 @@ def test_each_seed_starts_the_generator_somewhere_new(kuhn):
 
 COMPILED = """
 import json, cfr, cfr_games
-from tests.test_cfr import random_strategy
+from tests.test_cfr import BAD_COUNTS, random_strategy, refusal
 kuhn, leduc = cfr.build_tree(cfr_games.Kuhn()), cfr.build_tree(cfr_games.Leduc())
 solvers = {v: cfr.Solver(kuhn, v).run(50) for v in cfr.VARIANTS}
 out = {"kuhn": {v: [s.regret.tolist(), s.strategy_sum.tolist()] for v, s in solvers.items()},
@@ -299,6 +348,8 @@ kind, _, infoset, first, count, probability, payoff = leduc.arrays()
 mixed = random_strategy(leduc, 11)
 out["values"] = cfr._values(kind, infoset, first, count, probability, payoff, mixed).tolist()
 out["responses"] = [cfr.best_response_value(leduc, mixed, seat) for seat in (0, 1)]
+out["refusals"] = {name: [refusal(kuhn, name, count) for count, _ in [*BAD_COUNTS, (0, None)]]
+                   for name in [*cfr.VARIANTS, "mccfr"]}
 for v in ("cfr+", "dcfr"):
     strategy = cfr.Solver(leduc, v).run(1000).average_strategy()
     out[v] = [cfr.exploitability(leduc, strategy), cfr.game_value(leduc, strategy)]
@@ -317,6 +368,8 @@ def test_compiled_kernels_match_plain_python_and_solve_leduc(kuhn, leduc):
         solver = Solver(kuhn, variant).run(50)
         assert np.allclose(out["kuhn"][variant], [solver.regret, solver.strategy_sum])
     assert np.allclose(out["mccfr"], MCCFR(kuhn, 9).run(500).strategy_sum)
+    refused = [[error.__name__, True] for _, error in BAD_COUNTS] + [[None, True]]
+    assert out["refusals"] == {name: refused for name in [*cfr.VARIANTS, "mccfr"]}
     mixed = random_strategy(leduc, 11)
     kind, _, infoset, first, count, probability, payoff = leduc.arrays()
     assert np.allclose(out["values"], cfr._values(kind, infoset, first, count, probability,

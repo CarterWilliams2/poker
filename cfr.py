@@ -18,6 +18,7 @@ Python they're written in, and every line is measured. One test runs them compil
 separate process and checks they agree. Set NUMBA_DISABLE_JIT=1 yourself to debug them.
 """
 from dataclasses import dataclass
+from operator import index
 import numpy as np
 from numba import njit
 
@@ -185,6 +186,24 @@ def _iterate(kind, player, infoset, first, count, probability, payoff, action_co
             strategy_sum[info, a] += average_weight * reach[node, acting] * strategy[info, a]
 
 
+def _whole(value, name):
+    """value as a Python int. Raises TypeError for a bool or anything else that isn't an
+    integer, even 2.0: compiled loops would take them, and int arithmetic would round them."""
+    if not isinstance(value, bool):
+        try:
+            return index(value)
+        except TypeError:
+            pass
+    raise TypeError(f"The {name} must be an int, not {value!r}.")
+
+
+def _iteration_count(iterations):
+    iterations = _whole(iterations, "number of iterations")
+    if iterations < 0:
+        raise ValueError(f"The number of iterations can't be negative, but it's {iterations}.")
+    return iterations
+
+
 class Solver:
     """Full-width CFR over a Tree, in one of VARIANTS."""
 
@@ -196,7 +215,7 @@ class Solver:
         self.iterations = 0
 
     def run(self, iterations: int):
-        for _ in range(iterations):
+        for _ in range(_iteration_count(iterations)):
             self.iterations += 1
             t = self.iterations
             if self.variant == "cfr":
@@ -320,6 +339,7 @@ class MCCFR:
     player. The same seed always gives the same strategy."""
 
     def __init__(self, tree: Tree, seed: int = 1):
+        seed = _whole(seed, "seed")
         if not 0 <= seed < _MAX_SEED:
             raise ValueError(f"The seed must be from 0 to {_MAX_SEED - 1}.")
         self.tree = tree
@@ -330,6 +350,7 @@ class MCCFR:
         self.iterations = 0
 
     def run(self, iterations: int):
+        iterations = _iteration_count(iterations)
         _sampled_iterations(iterations, *self.tree.arrays(), self.tree.action_count,
                             self.regret, self.strategy_sum, self.state)
         self.iterations += iterations
