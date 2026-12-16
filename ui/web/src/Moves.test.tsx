@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import Moves from './Moves.tsx'
-import type { Legal, SeatState, YourTurnMessage } from './protocol.ts'
+import type { Legal, SeatState, TableState, YourTurnMessage } from './protocol.ts'
 
 afterEach(cleanup)
 
@@ -11,7 +11,11 @@ function seat(name: string, details: Partial<SeatState> = {}): SeatState {
 
 // Your turn with these legal moves. You have 96 behind a bet of 4, facing a bet of 8, unless the
 // bets say otherwise.
-function turn(legal: Partial<Legal>, bets = [4, 8]): YourTurnMessage {
+function turn(
+  legal: Partial<Legal>,
+  bets = [4, 8],
+  table: Partial<TableState> = {},
+): YourTurnMessage {
   return {
     type: 'your_turn',
     legal: { can_check: false, to_call: 4, min_raise_to: 12, max_raise_to: 100, ...legal },
@@ -27,17 +31,42 @@ function turn(legal: Partial<Legal>, bets = [4, 8]): YourTurnMessage {
         seat('You', { chips: 96, bet: bets[0], cards: ['AS', 'AH'] }),
         seat('Random 2', { chips: 92, bet: bets[1] }),
       ],
+      ...table,
     },
   }
 }
 
 function showing(legal: Partial<Legal>, bets?: number[], raised?: number) {
   const onMove = vi.fn()
-  render(<Moves turn={turn(legal, bets)} onMove={onMove} raised={raised} />)
+  render(<Moves turn={turn(legal, bets)} bigBlind={2} onMove={onMove} raised={raised} />)
   return onMove
 }
 
-const buttons = () => screen.queryAllByRole('button').map((button) => button.textContent)
+// The same with the usual sizes in mind: how the table stands, and what the big blind costs.
+function sizing(legal: Partial<Legal>, bets: number[], table: Partial<TableState>, bigBlind = 2) {
+  const onMove = vi.fn()
+  render(<Moves turn={turn(legal, bets, table)} bigBlind={bigBlind} onMove={onMove} />)
+  return onMove
+}
+
+const sizeButtons = () => {
+  const group = screen.queryByRole('group', { name: 'Sizes' })
+  return group ? within(group).getAllByRole('button') : []
+}
+// Clicks each size in turn, and gives what the amount box says after each.
+const sizes = () =>
+  Object.fromEntries(
+    sizeButtons().map((button) => {
+      fireEvent.click(button)
+      return [button.textContent, Number(box().value)]
+    }),
+  )
+// The buttons that make a move, leaving out the sizes.
+const buttons = () =>
+  screen
+    .queryAllByRole('button')
+    .filter((button) => !sizeButtons().includes(button))
+    .map((button) => button.textContent)
 const slider = () => screen.getByRole('slider') as HTMLInputElement
 const box = () => screen.getByRole('spinbutton', { name: 'Amount' }) as HTMLInputElement
 const raiseButton = () => screen.getAllByRole('button').at(-1) as HTMLButtonElement
@@ -142,4 +171,94 @@ test('fold, check and call send their moves with no amount', () => {
   const calls = showing({})
   fireEvent.click(screen.getByRole('button', { name: 'Call 4' }))
   expect(calls).toHaveBeenLastCalledWith({ action: 'call' })
+})
+
+test('a size sets the amount and the slider, and only the raise button makes the raise', () => {
+  const onMove = showing({})
+  fireEvent.click(screen.getByRole('button', { name: 'Pot' }))
+  expect(box().value).toBe('32')
+  expect(slider().value).toBe('32')
+  expect(raiseButton().textContent).toBe('Raise to 32')
+  fireEvent.click(screen.getByRole('button', { name: 'All in' }))
+  expect(box().value).toBe('100')
+  expect(raiseButton().textContent).toBe('All in 100')
+  expect(onMove).not.toHaveBeenCalled()
+  fireEvent.click(raiseButton())
+  expect(onMove.mock.calls).toEqual([[{ action: 'raise', amount: 100 }]])
+})
+
+test('each size says the total it sets before you choose it', () => {
+  showing({})
+  expect(sizeButtons().map((button) => button.title)).toEqual([
+    'Raise to 20',
+    'Raise to 26',
+    'Raise to 32',
+    'Raise to 100',
+  ])
+})
+
+test('a size replaces an amount that is out of range', () => {
+  showing({})
+  type('5')
+  fireEvent.click(screen.getByRole('button', { name: '½ pot' }))
+  expect(box().value).toBe('20')
+  expect(raiseButton().disabled).toBe(false)
+})
+
+// You bet 4 and they raised to 8, with 20 in the pot. Calling the 4 makes it 24, so a pot raise
+// is 24 more than their 8.
+test('facing a bet, a share of the pot goes on top of calling it', () => {
+  showing({})
+  expect(sizes()).toEqual({ '½ pot': 20, '¾ pot': 26, Pot: 32, 'All in': 100 })
+})
+
+test('with no bet yet, the sizes are shares of the pot as it is', () => {
+  sizing({ can_check: true, to_call: 0, min_raise_to: 2, max_raise_to: 96 }, [0, 0], { pot: 20 })
+  expect(sizes()).toEqual({ '½ pot': 10, '¾ pot': 15, Pot: 20, 'All in': 96 })
+})
+
+// First to act on blinds of 1 and 2: calling makes the pot 5, so a pot raise is to 7.
+test('before the flop, there are multiples of the big blind too', () => {
+  sizing({ to_call: 2, min_raise_to: 4 }, [0, 2], { street: 'preflop', pot: 3 })
+  expect(sizes()).toEqual({
+    '2.5× BB': 5,
+    '3× BB': 6,
+    '½ pot': 5,
+    '¾ pot': 6,
+    Pot: 7,
+    'All in': 100,
+  })
+})
+
+test('the multiples go by what the big blind costs', () => {
+  const legal = { to_call: 25, min_raise_to: 50, max_raise_to: 1000 }
+  sizing(legal, [0, 25], { street: 'preflop', pot: 35 }, 25)
+  expect(sizes()).toMatchObject({ '2.5× BB': 63, '3× BB': 75 })
+})
+
+// The big blind had 1 chip left, but you still have 2 to match, and 2 to call.
+test('a big blind all in for less leaves the same bet to match', () => {
+  sizing({ to_call: 2, min_raise_to: 4 }, [0, 1], { street: 'preflop', pot: 10 })
+  expect(sizes()).toMatchObject({ '½ pot': 8, '¾ pot': 11, Pot: 14 })
+})
+
+test("sizes below the least you can raise to aren't offered", () => {
+  // They raised to 8, so the next raise is to at least 14.
+  sizing({ to_call: 6, min_raise_to: 14 }, [2, 8], { street: 'preflop', pot: 11 })
+  expect(sizes()).toEqual({ '½ pot': 17, '¾ pot': 21, Pot: 25, 'All in': 100 })
+})
+
+test("sizes past all-in aren't offered, and one that comes to all-in is", () => {
+  showing({ max_raise_to: 26 })
+  expect(sizes()).toEqual({ '½ pot': 20, '¾ pot': 26, 'All in': 26 })
+  fireEvent.click(screen.getByRole('button', { name: '¾ pot' }))
+  expect(raiseButton().textContent).toBe('All in 26')
+})
+
+test('with nothing to pick, there are no sizes', () => {
+  showing({ min_raise_to: 100, max_raise_to: 100 })
+  expect(sizeButtons()).toEqual([])
+  cleanup()
+  showing({ min_raise_to: null, max_raise_to: null })
+  expect(sizeButtons()).toEqual([])
 })
