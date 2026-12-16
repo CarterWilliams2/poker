@@ -179,6 +179,7 @@ export function PlayGame({ settings, rematch = false, onRematch = () => {} }: Pl
               {turn && !problem && (
                 <Moves
                   turn={turn}
+                  bigBlind={settings.big_blind}
                   onMove={move}
                   raised={refused && moved.move?.action === 'raise' ? moved.move.amount : null}
                 />

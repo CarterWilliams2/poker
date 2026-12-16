@@ -457,10 +457,10 @@ code {
   padding: 1rem;
 }
 
-/* The play page is the same, with a row for your moves below the table: 3.5rem more. */
+/* The play page is the same, with a row for your moves below the table: 5rem more. */
 .play {
   box-sizing: border-box;
-  width: min(100%, calc((100vh - 8.5rem) * 16 / 9 + 2rem + 18rem));
+  width: min(100%, calc((100vh - 10rem) * 16 / 9 + 2rem + 18rem));
   margin: 0 auto;
   padding: 1rem;
 }
@@ -491,15 +491,15 @@ code {
   margin-right: auto;
 }
 
-/* Your moves, under the table. The row keeps its height when there are none, so the table stays
-   put. */
+/* Your moves, under the table. The row is always tall enough for a raise and its sizes, so the table
+   stays put as your moves come and go. */
 .your-move {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 0.75rem;
-  min-height: 3rem;
+  min-height: 4.5rem;
   padding-top: 0.5rem;
   border-radius: 0.5rem;
 }
@@ -835,11 +835,34 @@ code {
   opacity: 0.7;
 }
 
-/* A bet or raise: a slider and a box for the total, and the button that makes it. */
+/* A bet or raise: the usual sizes, over a slider and a box for the total and the button that makes
+   it. */
 .raise {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 0.5rem;
+}
+
+.raise .presets,
+.raise .amount {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+/* Quieter than the buttons that make a move, since these only set the amount. */
+.raise .presets button {
+  padding: 0.25rem 0.7rem;
+  background: rgb(0 0 0 / 30%);
+  color: inherit;
+  font-size: 0.85rem;
+  box-shadow: none;
+}
+
+.raise .presets button:hover {
+  background: rgb(0 0 0 / 45%);
 }
 
 .raise input[type='range'] {
@@ -861,7 +884,7 @@ code {
 
 /* Wide enough for "Raise to 1000" or "All in 1000", so the row doesn't shift as the total
    changes. */
-.raise button {
+.raise .amount button {
   min-width: 10rem;
 }
 

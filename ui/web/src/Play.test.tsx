@@ -83,9 +83,11 @@ function withAutoContinue() {
 }
 
 const status = () => screen.getByRole('heading', { name: 'Play' }).nextElementSibling!.textContent
+// The buttons that make a move, leaving out the sizes, which only set a raise's amount.
 const moves = () =>
   within(screen.getByRole('group', { name: 'Your move' }))
     .queryAllByRole('button')
+    .filter((button) => !button.closest('[aria-label="Sizes"]'))
     .map((button) => button.textContent)
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
 const sent = () => sockets[0].sent.slice(1).map((text) => JSON.parse(text))
@@ -254,6 +256,17 @@ test('each turn starts the raise at its own smallest total', () => {
   answer(TURNS[0])
   serveTurn(TURNS[0] + 1)
   expect((amountBox() as HTMLInputElement).value).toBe('2')
+})
+
+test("a size sets the amount, going by the game's big blind, and waits for you to raise", () => {
+  render(<PlayGame settings={{ ...SETTINGS, big_blind: 4 }} />)
+  sockets[0].connect()
+  serveTurn(0)
+  click('3× BB')
+  expect((amountBox() as HTMLInputElement).value).toBe('12')
+  expect(sent()).toEqual([])
+  click('Raise to 12')
+  expect(sent()).toEqual([{ type: 'act', action: 'raise', amount: 12 }])
 })
 
 test("the bots' cards are face down until the showdown turns them over", () => {
