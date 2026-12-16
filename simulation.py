@@ -99,9 +99,6 @@ def _check_workers(workers: int | None, seats: list[tuple[str, Builder]]):
 GAMES_A_JOB = 1
 DEALS_A_JOB = 20
 
-def _unit_seeds(rng: random.Random, count: int):
-    return [rng.getrandbits(64) for _ in range(count)]
-
 def _built(seats: list[tuple[str, Builder]], seed: int):
     """Every seat's agent for one game or deal, built from that unit's seed in seat order,
     and the deck's random source."""
@@ -109,13 +106,17 @@ def _built(seats: list[tuple[str, Builder]], seed: int):
     agents = [(name, build(random.Random(rng.getrandbits(64)))) for name, build in seats]
     return agents, random.Random(rng.getrandbits(64))
 
-def _jobs(seeds: list[int], workers: int, most: int):
-    """Splits the units into (first unit's index, seeds) jobs. Every unit is played the same
-    whichever job it's in, so the split only affects speed. In this process it's one unit a
-    job, so progress is reported as it goes. With workers it's about eight jobs a worker, so
-    they share the load, but at most most units, so Ctrl-C only waits for short jobs."""
-    size = 1 if workers == 1 else min(most, max(1, math.ceil(len(seeds) / (8 * workers))))
-    return [(first, tuple(seeds[first:first + size])) for first in range(0, len(seeds), size)]
+def _jobs(rng: random.Random, units: int, workers: int, most: int, repeats: int = 1):
+    """Draw one job of seeds at a time, repeating a seed for each duplicate tournament
+    in a round. Keep the seed stream independent of job boundaries and worker count.
+    With one worker report progress after each unit. Otherwise aim for eight jobs per
+    worker, capped to keep cancellation responsive."""
+    size = 1 if workers == 1 else min(most, max(1, math.ceil(units / (8 * workers))))
+    seeds = (seed for _ in range(units // repeats)
+             for seed in itertools.repeat(rng.getrandbits(64), repeats))
+    for first in range(0, units, size):
+        yield tuple(itertools.islice(seeds, size))
+
 
 # How many jobs each worker may have sent but not yet read back: enough that no worker waits
 # for its next job, and few enough that memory stays flat however long the run.
@@ -205,6 +206,8 @@ class Simulation:
     so any number of workers gives exactly the same results and history, but not the same as
     workers=None with the same seed. workers=1 plays that way in this process. on_game is still
     called in game order, but with None for the match, which was played elsewhere.
+    Seeds are drawn as jobs are sent. Keep rng private to the simulation during a run,
+    including in progress callbacks.
 
     schedule, if given, raises the blinds and antes in every game as Match's does, each game
     starting again from its first level, with small_blind and big_blind left out or its first
@@ -271,17 +274,13 @@ class Simulation:
         count = len(self._seats)
         # Draw the seating seed before the game seeds so extending a run keeps its prefix.
         seatings = _seatings(count, _order_rng(self._seating, self._rng))
-        if self._duplicate:
-            # A round's games share its seed, so build the same agents and deal the same cards.
-            seeds = [seed for seed in _unit_seeds(self._rng, games // count)
-                     for _ in range(count)]
-        else:
-            seeds = _unit_seeds(self._rng, games)
+        batches = _jobs(self._rng, games, self._workers, GAMES_A_JOB,
+                        count if self._duplicate else 1)
         # Made as they're sent, so the seatings are never all held at once.
         jobs = (_Games(self._seats, self._starting_chips, self._schedule, self._max_hands,
                        tuple(itertools.islice(seatings, len(job_seeds))), job_seeds,
                        self._history is not None)
-                for _, job_seeds in _jobs(seeds, self._workers, GAMES_A_JOB))
+                for job_seeds in batches)
         number = 0
         with worker_pool(self._workers) as pool:
             for played in _in_order(pool, self._workers, _play_games, jobs):
@@ -395,6 +394,7 @@ class CashSimulation:
     default the agents carry on from one deal to the next, and given a number, seats hold
     builders and each deal gets its own seed for its agents and deck. One deal's replays share
     its agents and cards. Any number of workers gives exactly the same results and history.
+    As in Simulation, keep rng private to the run while jobs are being sent.
 
     schedule, if given, sets the blinds and ante instead of small_blind and big_blind, which
     can then be left out. Every hand is the first of its own match, so the schedule can only
@@ -467,12 +467,11 @@ class CashSimulation:
                          results: CashResults):
         # As for tournaments, seating must be independent of the number of deals.
         deal_seatings = self._deal_seatings()
-        seeds = _unit_seeds(self._rng, deals)
         # Made as they're sent, so the seatings are never all held at once.
         jobs = (_Deals(self._seats, self._starting_chips, self._schedule,
                        tuple(itertools.islice(deal_seatings, len(job_seeds))), job_seeds,
                        self._history is not None)
-                for _, job_seeds in _jobs(seeds, self._workers, DEALS_A_JOB))
+                for job_seeds in _jobs(self._rng, deals, self._workers, DEALS_A_JOB))
         number = 0
         with worker_pool(self._workers) as pool:
             for played in _in_order(pool, self._workers, _play_deals, jobs):
