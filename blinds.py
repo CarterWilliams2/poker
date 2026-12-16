@@ -22,6 +22,16 @@ them, and the bet to call before the flop is still the big blind. There are two 
   toward what the big blind has to be matched for: the others only have to call the blind.
 """
 from dataclasses import dataclass
+from operator import index
+
+
+def _integer(value, name):
+    if not isinstance(value, bool):
+        try:
+            return index(value)
+        except TypeError:
+            pass
+    raise ValueError(f"{name} must be an integer, got {value!r}.")
 
 
 @dataclass(frozen=True)
@@ -39,6 +49,10 @@ class BlindLevel:
     big_blind_ante: bool = False
 
     def __post_init__(self):
+        for name in ("small_blind", "big_blind", "ante"):
+            object.__setattr__(self, name, _integer(getattr(self, name), name))
+        if not isinstance(self.big_blind_ante, bool):
+            raise ValueError("big_blind_ante must be True or False.")
         if not 1 <= self.small_blind <= self.big_blind:
             raise ValueError(f"The small blind must be at least 1 and no more than the big "
                              f"blind, got {self.small_blind} and {self.big_blind}.")
@@ -62,7 +76,10 @@ class BlindSchedule:
             raise ValueError("A blind schedule needs at least one level.")
         if self.hands_per_level is None and len(self.levels) > 1:
             raise ValueError("A blind schedule with more than one level needs hands_per_level.")
-        if self.hands_per_level is not None and self.hands_per_level < 1:
+        if self.hands_per_level is None:
+            return
+        object.__setattr__(self, "hands_per_level", _integer(self.hands_per_level, "hands_per_level"))
+        if self.hands_per_level < 1:
             raise ValueError(f"hands_per_level must be at least 1, got {self.hands_per_level}.")
 
     @classmethod
