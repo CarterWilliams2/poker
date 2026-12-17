@@ -310,6 +310,10 @@ def test_a_hand_deals_two_different_cards_to_everyone_still_in(matches):
             assert len(dealt) == len(set(dealt))
 
 
+def test_watching_never_scores_anyones_cards(matches):
+    assert not any("chen_score" in message for messages in matches for message in messages)
+
+
 def test_a_hand_starts_with_the_blinds_in_and_the_button_moved_on(matches):
     moved_for_heads_up = 0
     for messages in matches:

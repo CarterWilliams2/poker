@@ -14,7 +14,7 @@ from starlette.websockets import WebSocketDisconnect, WebSocketDisconnected
 from websockets.exceptions import ConnectionClosedOK
 from websockets.sync.client import connect
 from server.app import NOT_TEXT, create_app, pass_moves
-from server.engine import AGENTS, Action, Match
+from server.engine import AGENTS, Action, Card, Match, chen_score
 from server.human import OPPONENTS, YOU, HumanAgent, PlayerLeft, PlayGame, PlaySettings
 from server.watch import parse
 from test_watch import PATIENCE, Learning, chips_on_table, pots_paid, receive, seat, serving
@@ -118,6 +118,19 @@ def test_nobody_elses_cards_are_sent_until_a_showdown_turns_them_over(games):
             if message["type"] == "pot" and not shown:
                 kept_hidden += sum(other["cards"] is None for other in table["seats"])
     assert revealed and kept_hidden
+
+
+def test_each_hand_starts_with_the_score_of_your_cards_and_nobody_elses(games):
+    scores = set()
+    for messages in games:
+        for message in messages:
+            if message["type"] != "hand_start":
+                assert "chen_score" not in message
+                continue
+            yours = [Card(card[:-1], card[-1]) for card in seat(message["table"], YOU)["cards"]]
+            assert message["chen_score"] == chen_score(yours)
+            scores.add(message["chen_score"])
+    assert min(scores) < 5 and max(scores) >= 8
 
 
 def test_everyone_else_dealt_in_has_cards_face_down_until_they_fold_or_show(games):

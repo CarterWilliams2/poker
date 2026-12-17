@@ -4,7 +4,7 @@ from typing import Callable, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from server.cards import card_text
 from server.engine import (AGENTS, MAX_PLAYERS, MIN_PLAYERS, Match, PotAwarded, Showdown, TableView,
-                           best_five, evaluate, hand_name)
+                           best_five, chen_score, evaluate, hand_name)
 
 # How many cards are on the board once each street has been dealt.
 BOARD_SIZES = {"flop": 3, "turn": 4, "river": 5}
@@ -201,7 +201,9 @@ class MatchReporter:
                                             cards=hole_cards.get(player.name, []))
         self._update_chips()
         self._hand_started = True
-        self._report("hand_start")
+        # Only the viewer's own cards are ever scored, so the score gives nothing else away.
+        score = {} if self._viewer is None else {"chen_score": chen_score(self._viewer.hand)}
+        self._report("hand_start", **score)
 
     def _hole_cards(self):
         """The cards each player was dealt this hand, by name, as the reporter may show them. The

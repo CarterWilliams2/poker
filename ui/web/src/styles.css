@@ -559,6 +559,23 @@ code {
   margin-right: auto;
 }
 
+/* What your two cards score before the flop, between the table and your moves. The space is kept
+   once the score goes, so your moves stay put. */
+.starting-hand {
+  min-height: 3.25rem;
+  padding-top: 0.5rem;
+  text-align: center;
+}
+
+.starting-hand p {
+  margin: 0;
+}
+
+.starting-hand .about {
+  font-size: 0.85rem;
+  opacity: 0.8;
+}
+
 /* Your moves, under the table. The row is always tall enough for a raise and its sizes, so the table
    stays put as your moves come and go. */
 .your-move {

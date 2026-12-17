@@ -6,6 +6,7 @@ import { biggestPot, handLog, handResult, ordinal, type HandResult } from './log
 import { PlaybackControls } from './Playback.tsx'
 import Moves from './Moves.tsx'
 import PlaySetup from './PlaySetup.tsx'
+import StartingHand from './StartingHand.tsx'
 import Standings, { Place, sharedPlaces } from './Standings.tsx'
 import { YOU, type Move, type PlaySettings, type Standing, type TableMessage } from './protocol.ts'
 import Table from './Table.tsx'
@@ -177,6 +178,7 @@ export function PlayGame({ settings, rematch = false, onRematch = () => {} }: Pl
                 </Standings>
               )}
             </Table>
+            <StartingHand messages={messages} index={shown} />
             <div
               className="your-move"
               role="group"

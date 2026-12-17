@@ -74,7 +74,8 @@ export type TableMessage =
   | { type: 'busted'; name: string; place: number; table: TableState }
   | { type: 'match_over'; hands_played: number; standings: Standing[]; table: TableState }
   | { type: 'match_start'; seed: number; table: TableState }
-  | { type: 'hand_start'; table: TableState }
+  // The Chen score of your two cards, which is only there when you're playing.
+  | { type: 'hand_start'; chen_score?: number; table: TableState }
 
 export type Message = TableMessage | { type: 'error'; message: string }
 
