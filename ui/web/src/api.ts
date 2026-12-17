@@ -35,19 +35,22 @@ export type Connection = {
   close: () => void
 }
 
+// The code the server closes a socket with when it crashed, the same as CRASHED in server/app.py.
+export const CRASHED = 1011
+
 // Opens one of the server's sockets and sends start once connected. Calls onMessage with each
-// message the server sends, and onClose when the connection ends or can't be made, which also
-// happens once the server has nothing more to say.
+// message the server sends, and onClose with the socket's close code when the connection ends or
+// can't be made, which also happens once the server has nothing more to say.
 function connect(
   path: string,
   start: object,
   onMessage: (message: Message) => void,
-  onClose: () => void,
+  onClose: (code: number) => void,
 ): Connection {
   const socket = new WebSocket(`ws://${location.host}${path}`)
   socket.onopen = () => socket.send(JSON.stringify({ type: 'start', ...start }))
   socket.onmessage = (event) => onMessage(JSON.parse(event.data))
-  socket.onclose = onClose
+  socket.onclose = (event) => onClose(event.code)
   return {
     send: (message) => socket.send(JSON.stringify(message)),
     close: () => {
@@ -65,12 +68,12 @@ function connect(
 // Opens a match between bots when the function it returns is called. Without a seed, the server
 // picks one.
 export function watchMatch(settings: { seed?: number } = {}) {
-  return (onMessage: (message: Message) => void, onClose: () => void) =>
+  return (onMessage: (message: Message) => void, onClose: (code: number) => void) =>
     connect('/ws/watch', settings, onMessage, onClose)
 }
 
 // Opens a game against bots, chosen by settings, when the function it returns is called.
 export function playGame(settings: PlaySettings) {
-  return (onMessage: (message: Message) => void, onClose: () => void) =>
+  return (onMessage: (message: Message) => void, onClose: (code: number) => void) =>
     connect('/ws/play', settings, onMessage, onClose)
 }

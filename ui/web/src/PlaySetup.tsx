@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { fetchBots, type Bot } from './api.ts'
+import ErrorNotice, { NO_SERVER } from './ErrorNotice.tsx'
 import { YOU, type PlaySettings } from './protocol.ts'
-import { NO_SERVER } from './useMatch.tsx'
 
 // Who you play against until you choose otherwise, the same as the server's own defaults.
 const DEFAULT_OPPONENTS = ['tuned', 'calling', 'random']
@@ -15,13 +15,20 @@ const MOST_CHIPS = 1_000_000_000
 type Box = 'chips' | 'smallBlind' | 'bigBlind' | 'seed'
 type Problem = { text: string; boxes: Box[] }
 
-type SetupProps = { onStart: (settings: PlaySettings) => void }
+type SetupProps = {
+  onStart: (settings: PlaySettings) => void
+  // Whether you're here after a game that couldn't go on, which puts you on the page's heading,
+  // since the button that brought you here has gone.
+  startedOver?: boolean
+}
 
 // Chooses a game against bots: who sits in each seat, including you, the chips and blinds, and a
 // seed to play a game again. The bots to choose from are the engine's, from the server.
-export default function PlaySetup({ onStart }: SetupProps) {
+export default function PlaySetup({ onStart, startedOver = false }: SetupProps) {
   const [bots, setBots] = useState<Bot[] | null>(null)
   const [failed, setFailed] = useState(false)
+  // How many times you've asked to try again.
+  const [attempt, setAttempt] = useState(0)
   // The bots in seat order, leaving out yours.
   const [opponents, setOpponents] = useState<string[]>([])
   const [seat, setSeat] = useState(1)
@@ -39,6 +46,11 @@ export default function PlaySetup({ onStart }: SetupProps) {
   const removeButtons = useRef<(HTMLButtonElement | null)[]>([])
   const addButton = useRef<HTMLButtonElement | null>(null)
   const nextFocus = useRef<(() => HTMLElement | null) | null>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+
+  useEffect(() => {
+    if (startedOver) heading.current!.focus()
+  }, [])
 
   useEffect(() => {
     // Drops the answer if the page has gone by the time it comes.
@@ -57,7 +69,14 @@ export default function PlaySetup({ onStart }: SetupProps) {
     return () => {
       current = false
     }
-  }, [])
+  }, [attempt])
+
+  function tryAgain() {
+    setFailed(false)
+    setAttempt(attempt + 1)
+    // The button is about to go.
+    heading.current!.focus()
+  }
 
   // Once the seats are drawn again, sends focus where the change to them said to.
   useEffect(() => {
@@ -151,11 +170,11 @@ export default function PlaySetup({ onStart }: SetupProps) {
   return (
     <main className="play">
       <header>
-        <h1>Play</h1>
+        <h1 tabIndex={-1} ref={heading}>Play</h1>
         {failed ? (
-          <p className="error" role="alert">
+          <ErrorNotice action="Try again" onAction={tryAgain}>
             {NO_SERVER}
-          </p>
+          </ErrorNotice>
         ) : (
           <p>{bots ? 'Choose your game.' : 'Finding the bots…'}</p>
         )}

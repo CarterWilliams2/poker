@@ -1,17 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
-import type { Connection } from './api.ts'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { CRASHED, type Connection } from './api.ts'
+import { NO_SERVER, SERVER_CRASHED, SERVER_LOST } from './ErrorNotice.tsx'
 import { usePlayback, type StopBefore } from './Playback.tsx'
 import type { Message, TableMessage } from './protocol.ts'
 
-// What to say when the server can't be reached.
-export const NO_SERVER = (
-  <>
-    Couldn't reach the poker server. Is <code>python ui/play.py</code> running? Reload this page to
-    try again.
-  </>
-)
-
-type Open = (onMessage: (message: Message) => void, onClose: () => void) => Connection
+type Open = (onMessage: (message: Message) => void, onClose: (code: number) => void) => Connection
 
 // Follows a match from the server, opened with open, and plays it back at a pace you can follow,
 // stopping before the messages stopBefore picks out. The server sends everything as soon as it
@@ -25,7 +18,8 @@ export function useMatch(open: Open, stopBefore?: StopBefore) {
   const [error, setError] = useState<string | null>(null)
   // Errors once it has started, which say why the server turned down a move. The match goes on.
   const [refusals, setRefusals] = useState<string[]>([])
-  const [lost, setLost] = useState(false)
+  // What to say about a connection that ended too soon.
+  const [lost, setLost] = useState<ReactNode>(null)
   const connection = useRef<Connection | null>(null)
   const playback = usePlayback(messages, stopBefore)
 
@@ -47,8 +41,9 @@ export function useMatch(open: Open, stopBefore?: StopBefore) {
         setReceived(messages.length)
         if (message.type === 'match_over') finished = true
       },
-      () => {
-        if (!finished) setLost(true)
+      (code) => {
+        if (finished) return
+        setLost(code === CRASHED ? SERVER_CRASHED : messages.length > 0 ? SERVER_LOST : NO_SERVER)
       },
     )
     connection.current = opened
@@ -60,7 +55,7 @@ export function useMatch(open: Open, stopBefore?: StopBefore) {
     playback,
     // What stops the match from going on, if anything. A lost connection only matters once
     // everything that did arrive has been played.
-    problem: error ?? (lost && !playback.waiting ? NO_SERVER : null),
+    problem: error ?? (playback.waiting ? null : lost),
     refusals,
     send: (message: object) => connection.current!.send(message),
   }

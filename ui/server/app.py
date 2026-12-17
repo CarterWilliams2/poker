@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import random
 from contextlib import suppress
 from pathlib import Path
@@ -9,7 +10,10 @@ from starlette.websockets import WebSocketDisconnected
 from server.cards import card_text
 from server.engine import BOTS, Card, Deck, evaluate, hand_name
 from server.human import HumanAgent, PlayerLeft, PlayGame, PlaySettings
-from server.watch import WatchSettings, parse, play_match
+from server.watch import WatchSettings, parse, pick_seed, play_match
+
+# uvicorn's own log, so that a crash shows up in the terminal running the server.
+logger = logging.getLogger("uvicorn.error")
 
 # Where npm run build puts the web app.
 WEB_DIST = Path(__file__).resolve().parents[1] / "web" / "dist"
@@ -49,6 +53,10 @@ NOT_TEXT = "send messages as JSON text, not binary"
 # or send to notice, and WebSocketDisconnected from any after that.
 GONE = (WebSocketDisconnect, WebSocketDisconnected)
 
+# The code a socket closes with when the server crashed, which is WebSocket's own for an internal
+# error. web/src/api.ts has it too, to tell a crash from a server that has stopped.
+CRASHED = 1011
+
 async def receive_text(socket: WebSocket):
     """The next message from the browser, or None if it wasn't text. Raises WebSocketDisconnect
     once the browser has gone."""
@@ -58,15 +66,26 @@ async def receive_text(socket: WebSocket):
     return message.get("text")
 
 async def read_start(socket: WebSocket, kind: type[WatchSettings | PlaySettings]):
-    """Waits for a good start message of this kind, answering anything else with an error."""
+    """Waits for a good start message of this kind, answering anything else with an error. One
+    without a seed gets one here, so that if the match crashes, the log says how to replay it."""
     while True:
         text = await receive_text(socket)
         try:
             if text is None:
                 raise ValueError(NOT_TEXT)
-            return parse(kind, text)
+            settings = parse(kind, text)
+            return settings.model_copy(update={"seed": pick_seed(settings)})
         except ValueError as error:
             await socket.send_json({"type": "error", "message": str(error)})
+
+async def report_crash(socket: WebSocket, settings: WatchSettings | PlaySettings | None):
+    """Logs the exception being handled, with the start message that led to it, and closes the
+    socket. The browser hears only that the server crashed: what went wrong stays in the log,
+    because it could give away cards that are face down."""
+    logger.exception("Exception on %s after the start message %s", socket.url.path,
+                     settings and settings.model_dump_json())
+    with suppress(*GONE):
+        await socket.close(CRASHED)
 
 def sender(socket: WebSocket):
     """A function that sends text over the socket from another thread, and waits until it's gone.
@@ -120,6 +139,7 @@ def create_app(web_dist: Path = WEB_DIST):
     async def watch(socket: WebSocket):
         """Plays a match between bots and streams it. ui/PROTOCOL.md describes the messages."""
         await socket.accept()
+        settings = None
         try:
             settings = await read_start(socket, WatchSettings)
             await asyncio.to_thread(play_match, settings, sender(socket))
@@ -127,14 +147,18 @@ def create_app(web_dist: Path = WEB_DIST):
         except (*GONE, asyncio.CancelledError):
             # The browser left, or the server is quitting while a browser has stopped reading.
             pass
+        except Exception:
+            await report_crash(socket, settings)
 
     @app.websocket("/ws/play")
     async def play(socket: WebSocket):
         """Seats you at a table with bots and plays your turns as the browser says.
         ui/PROTOCOL.md describes the messages."""
         await socket.accept()
+        settings = None
         try:
-            game = PlayGame(await read_start(socket, PlaySettings), sender(socket))
+            settings = await read_start(socket, PlaySettings)
+            game = PlayGame(settings, sender(socket))
             # Moves come in here while the game plays on its own thread and waits for them.
             moves = asyncio.ensure_future(pass_moves(socket, game.human))
             try:
@@ -152,6 +176,8 @@ def create_app(web_dist: Path = WEB_DIST):
         except (*GONE, PlayerLeft, asyncio.CancelledError):
             # The browser left, or the server is quitting.
             pass
+        except Exception:
+            await report_crash(socket, settings)
 
     # The web app goes last: mounted at /, it would hide every route added after it.
     if (web_dist / "index.html").is_file():

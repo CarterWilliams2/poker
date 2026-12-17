@@ -830,7 +830,7 @@ def test_a_crash_reading_moves_is_reported_and_ends_the_game(caplog, monkeypatch
                 assert finished.wait(timeout=PATIENCE)
         logged = errors_logged(caplog)
     # Once, as the server's own error, and not lost in a task nobody looked at.
-    assert logged == ["Exception in ASGI application\n"]
+    assert len(logged) == 1 and logged[0].startswith("Exception on /ws/play")
     assert "crashed reading a move" in caplog.text
 
 

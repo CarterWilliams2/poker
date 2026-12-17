@@ -12,7 +12,7 @@ export class FakeSocket {
   sent: string[] = []
   onopen: (() => void) | null = null
   onmessage: ((event: { data: string }) => void) | null = null
-  onclose: (() => void) | null = null
+  onclose: ((event: { code: number }) => void) | null = null
   url: string
 
   constructor(url: string) {
@@ -37,9 +37,11 @@ export class FakeSocket {
     act(() => this.onmessage?.({ data: JSON.stringify(message) }))
   }
 
-  drop() {
+  // Ends the connection, with the code a browser gives when the server has gone unless told
+  // another.
+  drop(code = 1006) {
     this.readyState = FakeSocket.CLOSED
-    act(() => this.onclose?.())
+    act(() => this.onclose?.({ code }))
   }
 }
 

@@ -137,6 +137,14 @@ button:disabled {
   background: rgb(0 0 0 / 30%);
 }
 
+/* What stopped a match, with a button to get going again. */
+.error-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
 code {
   font-family: ui-monospace, Menlo, monospace;
 }

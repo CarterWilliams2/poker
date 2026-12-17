@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { watchMatch } from './api.ts'
+import ErrorNotice from './ErrorNotice.tsx'
 import { bubblesAt, payoutAt, sweptBets } from './events.ts'
 import HandLog from './HandLog.tsx'
 import { handLog } from './log.ts'
@@ -10,7 +11,8 @@ import Table from './Table.tsx'
 import { useMatch } from './useMatch.tsx'
 
 // Watches a match between bots. Loading the page starts a new match, and each rematch starts
-// another, afresh, with the seed it asks for or a new one.
+// another, afresh, with the seed it asks for or a new one. So does starting over when a match can't
+// go on.
 export default function Watch() {
   const [match, setMatch] = useState<{ number: number; seed?: number }>({ number: 0 })
   return (
@@ -25,8 +27,8 @@ export default function Watch() {
 
 type WatchMatchProps = {
   seed?: number
-  // Whether this match is a rematch, which puts you on the page's heading, since the standings
-  // you were on have gone.
+  // Whether this match comes after another, which puts you on the page's heading, since the button
+  // you chose it with has gone.
   rematch: boolean
   onRematch: (seed?: number) => void
 }
@@ -51,9 +53,10 @@ function WatchMatch({ seed, rematch, onRematch }: WatchMatchProps) {
       <header>
         <h1 tabIndex={-1} ref={heading}>Watch</h1>
         {problem ? (
-          <p className="error" role="alert">
+          // Without the seed, so a match that crashed the server doesn't just crash it again.
+          <ErrorNotice action="Start over" onAction={() => onRematch()}>
             {problem}
-          </p>
+          </ErrorNotice>
         ) : (
           <p>{progress(message)}</p>
         )}
