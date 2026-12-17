@@ -1,0 +1,77 @@
+/* The hands played so far, folded away under the table on the play page. */
+.hand-history {
+  margin-top: 1rem;
+  border-radius: 0.75rem;
+  background: rgb(0 0 0 / 25%);
+  font-size: 0.85rem;
+}
+
+.hand-history summary {
+  padding: 0.6rem 0.75rem;
+  border-radius: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hand-history summary:focus-visible,
+.history-rows:focus-visible {
+  outline: 2px solid #f2c14e;
+  outline-offset: -2px;
+}
+
+.history-count {
+  margin-left: 0.4rem;
+  font-weight: 400;
+  opacity: 0.8;
+}
+
+.hand-history > p {
+  padding: 0 0.75rem 0.75rem;
+  opacity: 0.8;
+}
+
+/* Tall enough for several hands. The rest scroll, under headings that stay put. */
+.history-rows {
+  max-height: 16rem;
+  overflow: auto;
+  border-radius: 0 0 0.75rem 0.75rem;
+}
+
+.history-rows table {
+  width: 100%;
+  border-collapse: collapse;
+  line-height: 1.35;
+}
+
+.history-rows th,
+.history-rows td {
+  padding: 0.35rem 0.75rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.history-rows thead th {
+  position: sticky;
+  top: 0;
+  background: #07331f;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.history-rows tbody tr {
+  border-top: 1px solid rgb(255 255 255 / 12%);
+}
+
+.history-cards {
+  white-space: nowrap;
+}
+
+.history-cards .log-card:first-child {
+  margin-left: 0;
+}
+
+.history-rows .history-net,
+.history-rows thead th:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { playGame } from './api.ts'
 import { bubblesAt, listOf, nextToAct, payoutAt, sweptBets } from './events.ts'
+import HandHistory from './HandHistory.tsx'
 import HandLog from './HandLog.tsx'
 import { biggestPot, handLog, handResult, ordinal, type HandResult } from './log.ts'
 import { PlaybackControls } from './Playback.tsx'
@@ -210,6 +211,7 @@ export function PlayGame({ settings, rematch = false, onRematch = () => {} }: Pl
           <HandLog log={handLog(messages, shown)} />
         </div>
       )}
+      {message && <HandHistory messages={messages} shown={shown} held={held} />}
       {/* Always on the page, so that what's put in it is read out. */}
       <p role="status" className="visually-hidden">
         {announcement}

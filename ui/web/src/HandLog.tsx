@@ -54,7 +54,7 @@ export default function HandLog({ log }: { log: Log | null }) {
 }
 
 // A card written small, like "K♥", in its suit's colour.
-function LogCard({ card }: { card: string }) {
+export function LogCard({ card }: { card: string }) {
   const { rank, suit } = parseCard(card)
   const { symbol, red } = SUITS[suit]
   return (
