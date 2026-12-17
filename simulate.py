@@ -1,6 +1,8 @@
 import argparse
 import os
 import random
+import secrets
+import sys
 from contextlib import nullcontext
 # The UI imports AGENTS from this module, so keep it importable from here.
 from agents import AGENTS
@@ -48,7 +50,7 @@ def main():
     parser.add_argument("--big-blind-ante", action="store_true",
                         help="the big blind posts each level's ante for the whole table, "
                              "instead of each player posting one")
-    parser.add_argument("--seed", type=int, default=None, help="seed for repeatable results")
+    parser.add_argument("--seed", type=int, default=None, help="seed for repeatable results (otherwise generated and printed)")
     parser.add_argument("--workers", type=int, default=None,
                         help=f"play games or deals in this many processes, each with its own "
                              f"seed, so any count gives the same results, though not the same as "
@@ -92,6 +94,9 @@ def main():
     if problem:
         parser.error(f"can't save --history: {problem}")
 
+    if args.seed is None:
+        args.seed = secrets.randbits(64)
+        print(f"To repeat this run, add --seed {args.seed}", file=sys.stderr, flush=True)
     rng = random.Random(args.seed)
     # With workers, seats hold each bot's builder, so every game or deal builds its own.
     seats = [(f"{kind.capitalize()} {i + 1}",
