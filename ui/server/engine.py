@@ -11,10 +11,11 @@ from card import Card
 from deck import Deck
 from game import Action, PotAwarded, Showdown
 from hand_evaluator import best_five, evaluate, hand_name
+from hand_strength_agent import chen_score
 from match import MAX_PLAYERS, MIN_PLAYERS, Match
 from simulate import AGENTS
 from table_view import TableView
 
 # Everything the UI uses from the engine. Only public names, never ones starting with _.
 __all__ = ["AGENTS", "Action", "BOTS", "Card", "Deck", "MAX_PLAYERS", "MIN_PLAYERS", "Match",
-           "PotAwarded", "Showdown", "TableView", "best_five", "evaluate", "hand_name"]
+           "PotAwarded", "Showdown", "TableView", "best_five", "chen_score", "evaluate", "hand_name"]

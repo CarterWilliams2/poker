@@ -14,7 +14,8 @@ import random
 import pytest
 from server import engine
 from server.engine import (AGENTS, Action, BOTS, Card, Deck, MAX_PLAYERS, MIN_PLAYERS, Match,
-                           PotAwarded, Showdown, TableView, best_five, evaluate, hand_name)
+                           PotAwarded, Showdown, TableView, best_five, chen_score, evaluate,
+                           hand_name)
 
 RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"]
 SUITS = ["H", "D", "C", "S"]
@@ -103,6 +104,15 @@ def test_deck_shuffles_the_same_way_for_the_same_seed():
     # /api/deal?seed= relies on this to repeat a deal.
     assert deal_all(7) == deal_all(7)
     assert deal_all(7) != deal_all(8)
+
+
+@pins("chen_score")
+@pytest.mark.parametrize("hand, score", [
+    ("AS AH", 20), ("KS AS", 12), ("AS KH", 10), ("8S 8H", 8), ("5S 10S", 2), ("7S 2H", -1)])
+def test_chen_score_rates_two_cards_from_minus_1_to_20(hand, score):
+    # web/src/StartingHand.tsx calls these strong, playable or weak, and says what the range is.
+    assert chen_score(cards(hand)) == score
+    assert chen_score(cards(hand)[::-1]) == score
 
 
 @pins("evaluate")

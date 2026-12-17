@@ -75,7 +75,7 @@ Each of these also has a `table`.
 | `type` | Other fields | What happened |
 |---|---|---|
 | `match_start` | `seed` | The match is set up, and hasn't dealt yet. `seed` replays it, whether it was chosen or picked by the server. |
-| `hand_start` | | The cards are dealt and the blinds are in. |
+| `hand_start` | `chen_score`, only when [playing](#what-you-can-see) | The cards are dealt and the blinds are in. |
 | `action` | `name`, `action`, `amount` | A player decided. `action` is `fold`, `check`, `call` or `raise`. `amount` is their total bet this round after a call or raise, and 0 for a check or fold. |
 | `street` | `street`, `cards` | A betting round ended and a new `street` was dealt, `flop`, `turn` or `river`. `cards` are the new ones. Bets in `table` are cleared into the pot. |
 | `returned` | `name`, `amount` | The betting is over, and the player named put in chips that nobody else could win, so nobody called them. Usually that's the top of the biggest bet, past everything anyone else put in this hand. But the player can have folded: when the big blind is all-in for less than the small blind and everyone folds to them, the big blind can only win as much from the small blind as the big blind put in, so the rest goes back to the small blind. When somebody else stays in, they can win the small blind's chips up to as many as they put in themselves, so the small blind usually gets none back. Those chips go back to the player named: `table` shows them move from their `bet` and the `pot` to their `chips`. They weren't won, so they're never part of a `pot`. |
@@ -120,6 +120,14 @@ Only `type` is required, and anything else gets an `error`, the same as for watc
 ### What you can see
 
 The `table` in every message is the table as you see it. Your `cards` are face up until the next `hand_start`, even after you fold, when `folded` is what says you're out of the hand. Everyone else's are `null` from `hand_start` on: face down. They turn over in the `showdown`'s `table`, which also lists them in `hands`, and stay face up until the next `hand_start`. Any other player who folds has no cards, and nobody shows their cards when everyone else folds, so no other player's cards are ever sent before a showdown. Each player's `best` five come from their own `cards` and the `board`, so they never show anything the showdown doesn't, and `returned` and `pot` only name players.
+
+When playing, `hand_start` also has a `chen_score`, the engine's score for your two cards by the Chen formula, a whole number from -1 for the worst hands to 20 for a pair of aces:
+
+```json
+{"type": "hand_start", "chen_score": 6, "table": {...}}
+```
+
+It's a rule of thumb for your starting hand alone, and takes no account of your position, the other players or the betting. It's worked out from your cards and nobody else's, and watching never has one.
 
 ### `your_turn`
 
