@@ -1,3 +1,4 @@
+import operator
 import random
 from dataclasses import dataclass
 from typing import Callable
@@ -34,6 +35,17 @@ class MatchOver:
 
 MatchEvent = GameEvent | PlayerBusted | MatchOver
 
+def starting_stack(chips: int, *, allow_empty: bool = False) -> int:
+    """Whole chips only. Restoring a saved match starts with empty stacks."""
+    if isinstance(chips, bool):
+        raise TypeError("starting_chips must be an integer, not a boolean.")
+    chips = operator.index(chips)
+    minimum = 0 if allow_empty else 1
+    if chips < minimum:
+        raise ValueError(f"starting_chips must be at least {minimum}, got {chips}.")
+    return chips
+
+
 class Match:
     """Seats 2 to 8 agents at one table and plays hands until one player has all the chips.
 
@@ -65,6 +77,7 @@ class Match:
         names = [name for name, _ in seats]
         if len(set(names)) != len(names):
             raise ValueError("Every player needs a different name.")
+        starting_chips = starting_stack(starting_chips, allow_empty=True)
         self.players = [Player(name, starting_chips) for name in names]
         self._agents = {player: agent for player, (_, agent) in zip(self.players, seats)}
         self._on_action = on_action

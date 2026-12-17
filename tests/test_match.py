@@ -229,3 +229,15 @@ def test_game_payouts_match_the_pots_each_hand_reports(count):
 
     match.run(on_hand=after_hand)
     assert any(checked) and not all(checked)
+
+
+@pytest.mark.parametrize("chips", [True, False, 1.0, 2.5, float("nan"), "10"])
+def test_stacks_must_be_counts_of_chips(chips):
+    with pytest.raises(TypeError):
+        Match(random_seats(2), chips, 1, 2)
+
+
+def test_stacks_may_start_empty_for_restoration_but_never_negative():
+    assert [p.chips for p in Match(random_seats(2), 0, 1, 2).players] == [0, 0]
+    with pytest.raises(ValueError, match="starting_chips"):
+        Match(random_seats(2), -1, 1, 2)

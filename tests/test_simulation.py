@@ -197,3 +197,19 @@ def test_only_players_still_in_share_places(standings, places):
     _add_game(results, standings, 10)
     assert [results.records[name].places for name, _ in standings] == [[p] for p in places]
     assert results.draws == (standings[0][1] == standings[1][1])
+
+
+@pytest.mark.parametrize("kind", [Simulation, CashSimulation])
+def test_integer_like_stacks_are_normalized_before_recording_history(kind):
+    import io
+    from hand_history import HandHistoryWriter, read_records
+
+    class Stack:
+        def __index__(self):
+            return 20
+
+    tape = io.StringIO()
+    seats = [(name, RandomAgent(random.Random(i))) for i, name in enumerate("AB")]
+    kind(seats, Stack(), 1, 2, rng=random.Random(1), history=HandHistoryWriter(tape)).run(1)
+    tape.seek(0)
+    assert next(read_records(tape))["starting_chips"] == 20
