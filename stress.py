@@ -20,6 +20,9 @@ def main():
                              f"machine's cores); any number checks the same hands")
     parser.add_argument("--seed", type=int, default=1,
                         help="picks the tables and every deal (default 1)")
+    parser.add_argument("--start-chunk", type=int, default=1,
+                        help="first chunk of the seeded sequence to play (counting from 1); "
+                             "--hands still sets how much to play")
     args = parser.parse_args()
     if args.hands < 1:
         parser.error("--hands must be at least 1")
@@ -27,7 +30,12 @@ def main():
         parser.error("--workers must be at least 1")
 
     chunks = -(-args.hands // HANDS_A_CHUNK)
-    print(f"Stress test, seed {args.seed}: about {args.hands} hands in {chunks} chunks, "
+    offset = args.start_chunk - 1
+    if offset < 0 or offset + chunks > sys.maxsize:
+        parser.error(f"chunk numbers must be from 1 to {sys.maxsize}")
+    selected = itertools.islice(random_chunks(args.seed), offset, offset + chunks)
+    print(f"Stress test, seed {args.seed}, starting at chunk {args.start_chunk}: "
+          f"about {args.hands} hands in {chunks} chunk{'s' if chunks != 1 else ''}, "
           f"{args.workers} worker{'s' if args.workers > 1 else ''}, bots "
           f"{', '.join(STRESS_BOTS)}", flush=True)
     start = time.perf_counter()
@@ -42,8 +50,7 @@ def main():
                   f"{played['hands'] / elapsed:.0f} hands/s", flush=True)
 
     try:
-        seen = run_stress(itertools.islice(random_chunks(args.seed), chunks), args.workers,
-                          on_chunk)
+        seen = run_stress(selected, args.workers, on_chunk)
     except StressFailure as failure:
         print(f"\nFAILED after {played['hands']} hands:\n{failure}", file=sys.stderr)
         sys.exit(1)
