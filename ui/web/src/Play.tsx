@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { playGame } from './api.ts'
+import ErrorNotice from './ErrorNotice.tsx'
 import { bubblesAt, listOf, nextToAct, payoutAt, sweptBets } from './events.ts'
 import HandLog from './HandLog.tsx'
 import { biggestPot, handLog, handResult, ordinal, type HandResult } from './log.ts'
@@ -12,11 +13,13 @@ import Table from './Table.tsx'
 import { useMatch } from './useMatch.tsx'
 
 // The page where you play: first you choose the game, then you play it, as many times as you ask
-// for a rematch. Loading the page starts over.
+// for a rematch. Loading the page starts over, and so does the button for it when a game can't go
+// on.
 export default function Play() {
   const [settings, setSettings] = useState<PlaySettings | null>(null)
   const [games, setGames] = useState(0)
-  if (!settings) return <PlaySetup onStart={setSettings} />
+  const [startedOver, setStartedOver] = useState(false)
+  if (!settings) return <PlaySetup onStart={setSettings} startedOver={startedOver} />
   // A rematch keeps everything you chose but the seed, which it gives or leaves to the server.
   return (
     <PlayGame
@@ -26,6 +29,11 @@ export default function Play() {
       onRematch={(seed) => {
         setSettings({ ...settings, seed })
         setGames(games + 1)
+      }}
+      onStartOver={() => {
+        setSettings(null)
+        setGames(0)
+        setStartedOver(true)
       }}
     />
   )
@@ -47,6 +55,8 @@ type PlayGameProps = {
   // you were on have gone.
   rematch?: boolean
   onRematch?: (seed?: number) => void
+  // Goes back to choosing a game, when this one can't go on.
+  onStartOver?: () => void
 }
 
 // Plays a game against bots, chosen by settings, from the seat at the bottom of the table. The
@@ -54,7 +64,12 @@ type PlayGameProps = {
 // below the table make your move. After each hand, how it went shows over the table until you
 // choose the next hand, or for a few seconds with Auto-continue on. At the end, the standings show
 // over the table, with buttons for a rematch.
-export function PlayGame({ settings, rematch = false, onRematch = () => {} }: PlayGameProps) {
+export function PlayGame({
+  settings,
+  rematch = false,
+  onRematch = () => {},
+  onStartOver = () => {},
+}: PlayGameProps) {
   // The same function for as long as the game goes on, so the game is only started once.
   const open = useMemo(() => playGame(settings), [settings])
   const { messages, playback, problem, refusals, send } = useMatch(open, betweenHands)
@@ -130,9 +145,9 @@ export function PlayGame({ settings, rematch = false, onRematch = () => {} }: Pl
       <header>
         <h1>Play</h1>
         {problem ? (
-          <p className="error" role="alert">
+          <ErrorNotice action="Start over" onAction={onStartOver}>
             {problem}
-          </p>
+          </ErrorNotice>
         ) : (
           <p>{progress(message)}</p>
         )}
