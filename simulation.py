@@ -13,7 +13,7 @@ from typing import Callable, Iterable, Iterator
 from agent import Agent
 from blinds import BlindSchedule, blind_schedule
 from hand_history import HandHistoryWriter
-from match import Match
+from match import Match, starting_stack
 
 # A function building an agent from its own random source, like the ones in agents.AGENTS.
 Builder = Callable[[random.Random], Agent]
@@ -45,11 +45,6 @@ def _run_count(value: int, name: str) -> int:
         raise ValueError(f"{name} cannot be negative, got {count}.")
     return count
 
-
-def _check_chips(starting_chips: int):
-    """Refuses stacks a game can't start with, which would leave nobody to place."""
-    if starting_chips < 1:
-        raise ValueError(f"starting_chips must be at least 1, got {starting_chips}.")
 
 # How the seats are ordered from one game or deal to the next. "rotate" keeps the seats in the
 # order given, moving everyone one seat round each time, so each player always has the same
@@ -232,7 +227,7 @@ class Simulation:
                  workers: int | None = None, schedule: BlindSchedule | None = None,
                  seating: str = "rotate", duplicate: bool = False):
         schedule = blind_schedule(small_blind, big_blind, schedule)
-        _check_chips(starting_chips)
+        starting_chips = starting_stack(starting_chips)
         if max_hands is not None and max_hands < 1:
             raise ValueError(f"max_hands must be at least 1, got {max_hands}.")
         _check_seating(seating)
@@ -423,7 +418,7 @@ class CashSimulation:
         if len(schedule.levels) > 1:
             raise ValueError("Each hand of a CashSimulation is a match of its own, played at the "
                              "first level, so its schedule can only have one.")
-        _check_chips(starting_chips)
+        starting_chips = starting_stack(starting_chips)
         _check_seating(seating)
         # Checks the seats the same way every hand will.
         Match(seats, starting_chips, schedule=schedule)
